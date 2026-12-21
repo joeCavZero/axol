@@ -5,7 +5,7 @@ mod common;
 
 use std::time::{Duration, Instant};
 
-use axol::execute::{AxolRunMode, AxolRunOptions, execute_file_with_env};
+use axol::execute::{AxolRunOptions, AxolTarget, execute_with_env};
 use fire::prelude::*;
 
 use common::*;
@@ -243,19 +243,6 @@ fn running_threads_are_abandoned_when_main_returns() {
     assert!(start.elapsed() < Duration::from_secs(10));
 }
 
-#[test]
-fn threads_work_in_script_mode() {
-    let output = run_script_source(
-        "threads-script",
-        &format!(
-            "{PRELUDE}func double(x) {{ return x * 2; }}\nvar t = threads:spawn(double, 21);\nt.join();\nio:println(t.get());\n"
-        ),
-    );
-
-    assert_clean_success(&output);
-    assert_eq!(stdout(&output), "42\n");
-}
-
 const MANY: &str = r#"
 func work(n) {
     var parts = [];
@@ -304,10 +291,9 @@ fn many_threads_finish_with_the_garbage_collector_running() {
     let mut fire = FireEnv::new();
     fire.set_garbage_collector_interval(Duration::from_millis(1));
 
-    let result = execute_file_with_env(
+    let result = execute_with_env(
         fire,
-        &file.to_string_lossy(),
-        AxolRunMode::Program,
+        &AxolTarget::File(file.clone()),
         &AxolRunOptions::default(),
     );
 

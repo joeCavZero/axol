@@ -1,0 +1,7 @@
+// `_SEPARATOR` starts with `_`: it is private, and `util:_SEPARATOR` fails
+// like any missing member.
+const _SEPARATOR = ":";
+
+func label(name) {
+    return name .. _SEPARATOR;
+}

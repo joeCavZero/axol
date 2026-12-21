@@ -169,11 +169,12 @@ fn try_and_errors_inside_new() {
 
 #[test]
 fn constructors_work_across_modules() {
-    let dir = temp_dir("ctor-modules");
-    write_file(
-        &dir,
-        "geo.fire",
-        r#"type Point {
+    let out = project_ok(
+        "ctor-modules",
+        &[
+            (
+                "src/geo.fire",
+                r#"type Point {
     var x: int;
     var y: int;
 
@@ -182,12 +183,11 @@ fn constructors_work_across_modules() {
 
 func origin() { return Point(0, 0); }
 "#,
-    );
-    let file = write_file(
-        &dir,
-        "main.fire",
-        r#"import("io") as io;
-import("./geo.fire") as geo;
+            ),
+            (
+                "src/mod.fire",
+                r#"import("io") as io;
+import("./geo") as geo;
 
 func main() {
     var p = geo:Point(1, 2);
@@ -195,36 +195,11 @@ func main() {
     io:println(p.x + p.y, o.x);
 }
 "#,
+            ),
+        ],
     );
 
-    let output = run_file(&file);
-
-    assert_clean_success(&output);
-    assert_eq!(stdout(&output), "3 0\n");
-}
-
-#[test]
-fn constructors_work_in_script_mode() {
-    // A script's top-level names are locals of the script, which functions
-    // cannot see: a type declared in a script cannot name itself in `__new`.
-    // Types from an imported module (always program mode) can.
-    let dir = temp_dir("ctor-script");
-    write_file(
-        &dir,
-        "geo.fire",
-        "type Point { var x: int; var y: int; func __new(x, y) { return Point:{x = x, y = y}; } }\n",
-    );
-    let file = write_file(
-        &dir,
-        "script.fire",
-        "import(\"io\") as io;\nimport(\"./geo.fire\") as geo;\nio:println(geo:Point(4, 5).y);\n",
-    );
-    let file = file.to_string_lossy().into_owned();
-
-    let output = run_axol(&["run", "--script", &file], &dir);
-
-    assert_clean_success(&output);
-    assert_eq!(stdout(&output), "5\n");
+    assert_eq!(out, "3 0\n");
 }
 
 #[test]

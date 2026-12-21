@@ -74,12 +74,11 @@ io:println([1] is t, {} is t);"#,
 #[test]
 fn types_functions_and_modules() {
     let dir = temp_dir("ops-kinds");
-    write_file(&dir, "m.fire", "var x = 1;\n");
     let file = write_file(
         &dir,
         "main.fire",
         r#"import("io") as io;
-import("./m.fire") as m;
+import("math") as m;
 
 func f() {}
 oper plus(a, b) { return a + b; }
@@ -170,31 +169,19 @@ fn impls_requires_types() {
 
 #[test]
 fn operations_work_inside_imported_modules() {
-    let dir = temp_dir("ops-imported");
-    write_file(
-        &dir,
-        "m.fire",
-        "type T { var __type = T; }\nfunc check(v) { return [v is int, v impls [string], T:{} is T]; }\n",
-    );
-    let file = write_file(
-        &dir,
-        "main.fire",
-        "import(\"io\") as io;\nimport(\"./m.fire\") as m;\nfunc main() { io:println(m:check(1), m:check(\"a\")); }\n",
-    );
-
-    let output = run_file(&file);
-
-    assert_clean_success(&output);
-    assert_eq!(stdout(&output), "[true, false, true] [false, true, true]\n");
-}
-
-#[test]
-fn operations_work_in_script_mode() {
-    let output = run_script_source(
-        "ops-script",
-        "import(\"io\") as io;\nio:println(1 is int);\n",
+    let out = project_ok(
+        "ops-imported",
+        &[
+            (
+                "src/m.fire",
+                "type T { var __type = T; }\nfunc check(v) { return [v is int, v impls [string], T:{} is T]; }\n",
+            ),
+            (
+                "src/mod.fire",
+                "import(\"io\") as io;\nimport(\"./m\") as m;\nfunc main() { io:println(m:check(1), m:check(\"a\")); }\n",
+            ),
+        ],
     );
 
-    assert_clean_success(&output);
-    assert_eq!(stdout(&output), "true\n");
+    assert_eq!(out, "[true, false, true] [false, true, true]\n");
 }

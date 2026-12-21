@@ -1,5 +1,5 @@
 //! Helpers shared by the integration tests: they run the `axol` binary
-//! (with `NO_COLOR=1`) on temporary `.fire` files.
+//! (with `NO_COLOR=1`) on temporary `.fire` files and projects.
 // Each test crate uses a different subset of these helpers.
 #![allow(dead_code)]
 
@@ -151,13 +151,53 @@ pub fn run_source(name: &str, source: &str) -> Output {
     run_file(&file)
 }
 
-/// Writes `source` to a new temporary `<name>.fire` and runs it in script mode.
-pub fn run_script_source(name: &str, source: &str) -> Output {
-    let dir = temp_dir(name);
-    let file = write_file(&dir, &format!("{name}.fire"), source);
-    let file = file.to_string_lossy().into_owned();
+/// Creates a temporary project: an `axol.toml` named `name` (entry `src`)
+/// plus `files`, given as (path from the project root, source). Returns the
+/// project's root.
+pub fn write_project(name: &str, files: &[(&str, &str)]) -> PathBuf {
+    let root = temp_dir(name);
 
-    run_axol(&["run", "--script", &file], &dir)
+    write_file(
+        &root,
+        "axol.toml",
+        &format!("name = \"{name}\"\nversion = \"0.1.0\"\n"),
+    );
+
+    for (path, source) in files {
+        write_file(&root, path, source);
+    }
+
+    root
+}
+
+/// Runs `axol run` (plus `args`) inside `dir`.
+pub fn run_project_in(dir: &Path, args: &[&str]) -> Output {
+    let mut all = vec!["run"];
+    all.extend_from_slice(args);
+
+    run_axol(&all, dir)
+}
+
+/// Creates a project from `files` and runs it; it must succeed cleanly.
+/// Returns stdout.
+pub fn project_ok(name: &str, files: &[(&str, &str)]) -> String {
+    let root = write_project(name, files);
+    let output = run_project_in(&root, &[]);
+
+    assert_clean_success(&output);
+
+    stdout(&output)
+}
+
+/// Creates a project from `files` and runs it; it must fail with exit code
+/// 1. Returns stderr.
+pub fn project_err(name: &str, files: &[(&str, &str)]) -> String {
+    let root = write_project(name, files);
+    let output = run_project_in(&root, &[]);
+
+    assert_failure(&output);
+
+    stderr(&output)
 }
 
 /// Runs `source` in program mode, asserts it succeeded without stderr and

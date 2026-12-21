@@ -1,0 +1,5 @@
+# An example project: run it with `axol run` from this folder (or any
+# folder inside it).
+name = "shapes"
+version = "0.1.0"
+entry = "src"

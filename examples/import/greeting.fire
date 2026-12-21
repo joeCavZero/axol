@@ -1,5 +1,0 @@
-import("io") as io;
-
-func greet(name) {
-    io:println("hello, " .. name .. "!");
-}

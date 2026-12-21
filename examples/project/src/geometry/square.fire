@@ -1,0 +1,3 @@
+func area(side) {
+    return side * side;
+}

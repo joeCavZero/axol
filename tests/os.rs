@@ -12,19 +12,24 @@ fn arguments_after_the_file_reach_the_program() {
 }
 
 #[test]
-fn script_flag_before_the_file_still_works() {
-    let dir = temp_dir("os_args_script");
-    let file = write_file(
-        &dir,
-        "script.fire",
-        "import(\"io\") as io;\nimport(\"os\") as os;\nio:println(os:args());\n",
+fn arguments_after_the_double_dash_reach_a_project() {
+    let root = write_project(
+        "os_args_project",
+        &[(
+            "src/mod.fire",
+            "import(\"io\") as io;\nimport(\"os\") as os;\nfunc main() { io:println(os:args()); }\n",
+        )],
     );
-    let file = file.to_string_lossy().into_owned();
 
-    let output = run_axol(&["run", "--script", &file, "a", "--script"], &dir);
+    let output = run_project_in(&root, &["--", "a", "--b"]);
 
     assert_clean_success(&output);
-    assert_eq!(stdout(&output), "[\"a\", \"--script\"]\n");
+    assert_eq!(stdout(&output), "[\"a\", \"--b\"]\n");
+
+    let output = run_project_in(&root, &[]);
+
+    assert_clean_success(&output);
+    assert_eq!(stdout(&output), "[]\n");
 }
 
 #[test]

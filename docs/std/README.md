@@ -37,7 +37,7 @@ Each feature lives in exactly one module:
 
 | Feature                                                   | Where                 |
 |-----------------------------------------------------------|-----------------------|
-| environment variables, current directory, script arguments, platform | `os`       |
+| environment variables, current directory, program arguments, platform  | `os`       |
 | process id, exiting, running other programs               | `process`             |
 | joining and splitting paths (no disk access)              | `path`                |
 | reading and writing the disk                              | `fs`                  |

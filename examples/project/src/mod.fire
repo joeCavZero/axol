@@ -1,0 +1,15 @@
+// The entry module: `axol run` loads it and calls main.
+import("io") as io;
+
+// A folder: loads geometry/mod.fire.
+import("./geometry") as geometry;
+
+// A file of this folder. The `_` keeps the name out of this module's
+// exports (it would not matter here, but it does in any imported module).
+import("./report") as _report;
+
+func main() {
+    _report:line("square", geometry:square_area(3));
+    _report:line("rectangle", geometry:rectangle_area(2, 5));
+    io:println("shapes known:", geometry:shapes_known());
+}

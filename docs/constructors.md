@@ -56,10 +56,3 @@ type Point3 : Point {
 
 Point3(1, 2, 3);   // a Point3
 ```
-
-## Script mode
-
-In script mode, top-level names are locals of the script, and functions
-cannot see them. A type declared in a script therefore cannot name itself in
-its `__new`. Declare such types in a module (modules always load in program
-mode) and import it: `geo:Point(1, 2)` works in a script.

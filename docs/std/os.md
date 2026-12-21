@@ -19,18 +19,20 @@ arguments. The process id and running programs are in
 
 ## Arguments
 
-`os:args()` is a `vec` of the strings after the file in `axol run`:
+`os:args()` is a `vec` of the program's arguments: the strings after the
+file in `axol run <file.fire>`, or after `--` in a project's `axol run`:
 
 ```text
 axol run tool.fire input.txt -v
+axol run -- input.txt -v
 ```
 
 ```fire
 io:println(os:args());   // ["input.txt", "-v"]
 ```
 
-Everything after the file goes to the program, even arguments that look
-like Axol flags.
+Everything after the file (or the `--`) goes to the program, even arguments
+that look like Axol flags.
 
 ## Environment
 

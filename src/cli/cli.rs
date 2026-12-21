@@ -1,12 +1,21 @@
+use std::env;
+use std::path::PathBuf;
+
 use crate::execute::*;
+use crate::project::{create_project, find_project};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum AxolCLI {
+    /// `axol run [-- args...]` runs the project around the current folder;
+    /// `axol run <file.fire> [args...]` runs a single file.
     Run {
-        entry: Option<String>,
-        mode: AxolRunMode,
-        /// Everything after the file, passed to the program as `os:args()`.
+        file: Option<String>,
+        /// Passed to the program as `os:args()`.
         args: Vec<String>,
+    },
+    /// `axol new <name>` creates a project.
+    New {
+        name: Option<String>,
     },
     Version,
     Help,
@@ -21,6 +30,8 @@ impl AxolCLI {
         match args.next().as_deref() {
             Some("run") => parse_run(args),
 
+            Some("new") => parse_new(args),
+
             Some("version") | Some("-v") | Some("--version") => AxolCLI::Version,
 
             Some("help") | Some("-h") | Some("--help") => AxolCLI::Help,
@@ -33,25 +44,57 @@ impl AxolCLI {
     /// `1` on error.
     pub fn run(&self) -> i32 {
         match self {
-            Self::Run { entry, mode, args } => {
-                let entry = match entry {
-                    Some(entry) => entry,
+            Self::Run { file, args } => {
+                let options = AxolRunOptions { args: args.clone() };
 
-                    None => {
-                        eprintln!(
-                            "axol run: missing file to run (usage: axol run [--script] <file.fire> [args...])"
-                        );
+                let target = match run_target(file.as_deref()) {
+                    Ok(target) => target,
+
+                    Err(e) => {
+                        eprintln!("axol run: {e}");
                         return 1;
                     }
                 };
 
-                let options = AxolRunOptions { args: args.clone() };
-
-                match execute_file(entry, *mode, &options) {
+                match execute(&target, &options) {
                     Ok(()) => 0,
 
                     Err(e) => {
                         eprintln!("{e}");
+                        1
+                    }
+                }
+            }
+
+            Self::New { name } => {
+                let name = match name {
+                    Some(name) => name,
+
+                    None => {
+                        eprintln!("axol new: missing project name (usage: axol new <name>)");
+                        return 1;
+                    }
+                };
+
+                let cwd = match env::current_dir() {
+                    Ok(cwd) => cwd,
+
+                    Err(e) => {
+                        eprintln!("axol new: cannot read the current folder: {e}");
+                        return 1;
+                    }
+                };
+
+                match create_project(&cwd, name) {
+                    Ok(_) => {
+                        println!(
+                            "Created project '{name}'. Run it with:\n    cd {name}\n    axol run"
+                        );
+                        0
+                    }
+
+                    Err(e) => {
+                        eprintln!("axol new: {e}");
                         1
                     }
                 }
@@ -70,34 +113,71 @@ impl AxolCLI {
     }
 }
 
-/// Parses the arguments after `run`: optional flags (`--script` / `-s`),
-/// the file, then the program's arguments. Everything after the file goes
-/// to the program, flags included (`axol run a.fire -s x` passes `-s`,
-/// `x`). An unknown flag before the file falls back to the help.
-fn parse_run(args: impl Iterator<Item = String>) -> AxolCLI {
-    let mut entry = None;
-    let mut mode = AxolRunMode::Program;
-    let mut program_args = Vec::new();
+/// What `axol run` runs: the given `.fire` file, or the project found from
+/// the current folder upwards.
+fn run_target(file: Option<&str>) -> Result<AxolTarget, String> {
+    match file {
+        Some(file) if file.ends_with(".fire") => Ok(AxolTarget::File(PathBuf::from(file))),
 
-    for arg in args {
-        if entry.is_some() {
-            program_args.push(arg);
-            continue;
-        }
+        Some(file) => Err(format!(
+            "'{file}' is not a .fire file: to run a project, use 'axol run' inside it"
+        )),
 
-        match arg.as_str() {
-            "--script" | "-s" => mode = AxolRunMode::Script,
+        None => {
+            let cwd = match env::current_dir() {
+                Ok(cwd) => cwd,
+                Err(e) => return Err(format!("cannot read the current folder: {e}")),
+            };
 
-            _ if arg.starts_with('-') => return AxolCLI::Help,
-
-            _ => entry = Some(arg),
+            match find_project(&cwd) {
+                Ok(project) => Ok(AxolTarget::Project(project)),
+                Err(e) => Err(e),
+            }
         }
     }
+}
 
-    AxolCLI::Run {
-        entry,
-        mode,
-        args: program_args,
+/// Parses the arguments after `run`:
+///
+/// - nothing: the project;
+/// - `-- args...`: the project, with arguments;
+/// - `<file> args...`: a single file; everything after it goes to the
+///   program, flags included.
+///
+/// Any other flag first falls back to the help.
+fn parse_run(mut args: impl Iterator<Item = String>) -> AxolCLI {
+    match args.next() {
+        None => AxolCLI::Run {
+            file: None,
+            args: Vec::new(),
+        },
+
+        Some(first) if first == "--" => AxolCLI::Run {
+            file: None,
+            args: args.collect(),
+        },
+
+        Some(first) if first.starts_with('-') => AxolCLI::Help,
+
+        Some(first) => AxolCLI::Run {
+            file: Some(first),
+            args: args.collect(),
+        },
+    }
+}
+
+/// Parses the arguments after `new`: exactly one name.
+fn parse_new(mut args: impl Iterator<Item = String>) -> AxolCLI {
+    let name = args.next();
+
+    match (&name, args.next()) {
+        (Some(name), None) if !name.starts_with('-') => AxolCLI::New {
+            name: Some(name.clone()),
+        },
+
+        (None, None) => AxolCLI::New { name: None },
+
+        _ => AxolCLI::Help,
     }
 }
 
@@ -114,11 +194,14 @@ USAGE:
     axol <COMMAND>
 
 COMMANDS:
-    run <file> [args...]          Run a source file in program mode (calls main)
-    run --script <file> [args...] Run a source file in script mode (alias: -s)
-
-    Arguments after the file go to the program (os:args()), even when they
-    look like flags.
+    new <name>                    Create a project: <name>/axol.toml and
+                                  <name>/src/mod.fire
+    run                           Run the project around the current folder
+                                  (looks for axol.toml upwards; calls main)
+    run -- [args...]              Run the project with arguments (os:args())
+    run <file.fire> [args...]     Run a single file (calls main; std imports
+                                  only). Arguments after the file go to the
+                                  program, even when they look like flags.
     version                       Show Axol version
     help                          Show this help
 "
@@ -136,67 +219,58 @@ mod tests {
         AxolCLI::new(os_args)
     }
 
+    fn run(file: Option<&str>, args: &[&str]) -> AxolCLI {
+        AxolCLI::Run {
+            file: file.map(String::from),
+            args: args.iter().map(|arg| arg.to_string()).collect(),
+        }
+    }
+
     #[test]
-    fn parses_run_modes() {
-        assert_eq!(
-            parse(&["run", "a.fire"]),
-            AxolCLI::Run {
-                entry: Some("a.fire".into()),
-                mode: AxolRunMode::Program,
-                args: vec![]
-            }
-        );
-        assert_eq!(
-            parse(&["run", "--script", "a.fire"]),
-            AxolCLI::Run {
-                entry: Some("a.fire".into()),
-                mode: AxolRunMode::Script,
-                args: vec![]
-            }
-        );
-        assert_eq!(
-            parse(&["run", "-s", "a.fire"]),
-            AxolCLI::Run {
-                entry: Some("a.fire".into()),
-                mode: AxolRunMode::Script,
-                args: vec![]
-            }
-        );
-        assert_eq!(
-            parse(&["run"]),
-            AxolCLI::Run {
-                entry: None,
-                mode: AxolRunMode::Program,
-                args: vec![]
-            }
-        );
+    fn parses_run() {
+        assert_eq!(parse(&["run"]), run(None, &[]));
+        assert_eq!(parse(&["run", "a.fire"]), run(Some("a.fire"), &[]));
+        assert_eq!(parse(&["run", "--"]), run(None, &[]));
+        assert_eq!(parse(&["run", "--", "x", "--y"]), run(None, &["x", "--y"]));
     }
 
     #[test]
     fn arguments_after_the_file_go_to_the_program() {
         assert_eq!(
             parse(&["run", "a.fire", "x", "-s", "y"]),
-            AxolCLI::Run {
-                entry: Some("a.fire".into()),
-                mode: AxolRunMode::Program,
-                args: vec!["x".into(), "-s".into(), "y".into()]
-            }
+            run(Some("a.fire"), &["x", "-s", "y"])
         );
         assert_eq!(
-            parse(&["run", "--script", "a.fire", "b.fire"]),
-            AxolCLI::Run {
-                entry: Some("a.fire".into()),
-                mode: AxolRunMode::Script,
-                args: vec!["b.fire".into()]
+            parse(&["run", "a.fire", "b.fire"]),
+            run(Some("a.fire"), &["b.fire"])
+        );
+    }
+
+    #[test]
+    fn parses_new() {
+        assert_eq!(
+            parse(&["new", "hello"]),
+            AxolCLI::New {
+                name: Some("hello".into())
             }
         );
+        assert_eq!(parse(&["new"]), AxolCLI::New { name: None });
+        assert_eq!(parse(&["new", "a", "b"]), AxolCLI::Help);
+        assert_eq!(parse(&["new", "--x"]), AxolCLI::Help);
     }
 
     #[test]
     fn unknown_input_shows_help() {
         assert_eq!(parse(&[]), AxolCLI::Help);
         assert_eq!(parse(&["nope"]), AxolCLI::Help);
-        assert_eq!(parse(&["run", "--nope", "a.fire"]), AxolCLI::Help);
+        assert_eq!(parse(&["run", "--script", "a.fire"]), AxolCLI::Help);
+        assert_eq!(parse(&["run", "-s", "a.fire"]), AxolCLI::Help);
         assert_eq!(parse(&["-v"]), AxolCLI::Version);
+    }
+
+    #[test]
+    fn a_file_must_end_in_fire() {
+        let error = run_target(Some("prog")).unwrap_err();
+        assert!(error.contains("is not a .fire file"), "{error}");
     }
 }

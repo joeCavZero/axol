@@ -6,24 +6,45 @@ use common::*;
 
 // ---------------------------------------------------------------- examples
 
+/// The example folders that are projects (hold an `axol.toml`).
+fn example_projects() -> Vec<std::path::PathBuf> {
+    let mut projects: Vec<_> = fs::read_dir(examples_dir())
+        .expect("failed to read examples")
+        .map(|entry| entry.expect("failed to read examples entry").path())
+        .filter(|path| path.join("axol.toml").is_file())
+        .collect();
+
+    projects.sort();
+    projects
+}
+
 #[test]
-fn every_example_with_main_runs() {
-    let examples = fire_files(&examples_dir());
+fn every_example_runs() {
+    let projects = example_projects();
     let mut ran = 0;
 
-    for example in examples {
+    // Single files: every .fire outside a project with a main.
+    for example in fire_files(&examples_dir()) {
+        if projects.iter().any(|project| example.starts_with(project)) {
+            continue;
+        }
+
         let source = fs::read_to_string(&example).expect("failed to read example");
 
         if !source.contains("func main") {
             continue;
         }
 
-        let output = run_file(&example);
-
-        assert_clean_success(&output);
+        assert_clean_success(&run_file(&example));
         ran += 1;
     }
 
+    for project in &projects {
+        assert_clean_success(&run_project_in(project, &[]));
+        ran += 1;
+    }
+
+    assert!(!projects.is_empty(), "expected an example project");
     assert!(ran >= 3, "expected at least 3 runnable examples, ran {ran}");
 }
 
@@ -36,37 +57,23 @@ fn hello_example_prints_greeting() {
 }
 
 #[test]
-fn import_example_prints_greeting() {
-    let output = run_file(&examples_dir().join("import").join("main.fire"));
+fn project_example_prints_areas() {
+    let expected = "square: 9\nrectangle: 10\nshapes known: 2\n";
+    let project = examples_dir().join("project");
+
+    let output = run_project_in(&project, &[]);
 
     assert_clean_success(&output);
-    assert_eq!(stdout(&output), "hello, axol!\n");
+    assert_eq!(stdout(&output), expected);
+
+    // From a folder inside the project, too.
+    let output = run_project_in(&project.join("src/geometry"), &[]);
+
+    assert_clean_success(&output);
+    assert_eq!(stdout(&output), expected);
 }
 
-// ---------------------------------------------------------------- run modes
-
-#[test]
-fn script_mode_runs_statements() {
-    let dir = temp_dir("script");
-    let file = write_file(
-        &dir,
-        "script.fire",
-        "import(\"io\") as io;\nio:println(1 + 2);\n",
-    );
-    let file = file.to_string_lossy().into_owned();
-
-    for flag in ["--script", "-s"] {
-        let output = run_axol(&["run", flag, &file], &dir);
-
-        assert_clean_success(&output);
-        assert_eq!(stdout(&output), "3\n");
-    }
-
-    let output = run_axol(&["run", &file], &dir);
-
-    assert_failure(&output);
-    assert_stderr_contains(&output, "program mode only accepts declarations");
-}
+// ---------------------------------------------------------------- run
 
 #[test]
 fn program_without_main_fails() {
@@ -76,15 +83,37 @@ fn program_without_main_fails() {
     let output = run_file(&file);
 
     assert_failure(&output);
-    assert_stderr_contains(&output, "name not found: 'main'");
+    assert_stderr_contains(&output, "must declare func main");
+
+    let error = project_err(
+        "no-main-project",
+        &[("src/mod.fire", "func helper() { return 1; }\n")],
+    );
+
+    assert!(
+        error.contains("mod.fire' must declare func main"),
+        "{error}"
+    );
 }
 
 #[test]
-fn run_without_file_fails() {
-    let output = run_axol(&["run"], &manifest_dir());
+fn statements_at_top_level_are_rejected() {
+    let error = run_err("statements", "import(\"io\") as io;\nio:println(1 + 2);\n");
+
+    assert!(
+        error.contains("program mode only accepts declarations"),
+        "{error}"
+    );
+}
+
+#[test]
+fn run_outside_a_project_fails() {
+    let dir = temp_dir("no-project");
+    let output = run_axol(&["run"], &dir);
 
     assert_failure(&output);
-    assert_stderr_contains(&output, "missing file");
+    assert_stderr_contains(&output, "no axol.toml found in");
+    assert_stderr_contains(&output, "axol new <name>");
 }
 
 #[test]
@@ -94,6 +123,109 @@ fn run_missing_file_fails() {
 
     assert_failure(&output);
     assert_stderr_contains(&output, "nope.fire");
+}
+
+#[test]
+fn run_a_file_that_is_not_fire_fails() {
+    let dir = temp_dir("not-fire");
+    let output = run_axol(&["run", "prog"], &dir);
+
+    assert_failure(&output);
+    assert_stderr_contains(&output, "'prog' is not a .fire file");
+}
+
+#[test]
+fn script_flags_are_gone() {
+    let dir = temp_dir("no-script");
+    let file = write_file(&dir, "a.fire", "func main() {}\n");
+    let file = file.to_string_lossy().into_owned();
+
+    for flag in ["--script", "-s"] {
+        let output = run_axol(&["run", flag, &file], &dir);
+
+        assert_clean_success(&output);
+        assert_stdout_contains(&output, "USAGE:");
+    }
+}
+
+// ---------------------------------------------------------------- projects
+
+#[test]
+fn new_creates_a_project_that_says_hello() {
+    let dir = temp_dir("new");
+
+    let output = run_axol(&["new", "hello"], &dir);
+
+    assert_clean_success(&output);
+    assert!(dir.join("hello/axol.toml").is_file());
+    assert!(dir.join("hello/src/mod.fire").is_file());
+
+    let output = run_project_in(&dir.join("hello"), &[]);
+
+    assert_clean_success(&output);
+    assert_eq!(stdout(&output), "Hello, world!\n");
+
+    // Not over an existing folder.
+    let output = run_axol(&["new", "hello"], &dir);
+
+    assert_failure(&output);
+    assert_stderr_contains(&output, "already exists");
+
+    let output = run_axol(&["new"], &dir);
+
+    assert_failure(&output);
+    assert_stderr_contains(&output, "missing project name");
+}
+
+#[test]
+fn manifest_errors_are_reported() {
+    let root = temp_dir("bad-manifest");
+    write_file(
+        &root,
+        "axol.toml",
+        "name = \"x\"\nversion = \"1\"\nmain = \"a\"\n",
+    );
+    write_file(&root, "src/mod.fire", "func main() {}\n");
+
+    let output = run_project_in(&root, &[]);
+
+    assert_failure(&output);
+    assert_stderr_contains(&output, "axol.toml");
+    assert_stderr_contains(&output, "unknown field 'main'");
+
+    write_file(&root, "axol.toml", "name = \"x\"\n");
+    let output = run_project_in(&root, &[]);
+
+    assert_failure(&output);
+    assert_stderr_contains(&output, "version");
+}
+
+#[test]
+fn entry_folder_comes_from_the_manifest() {
+    let root = temp_dir("entry-folder");
+    write_file(
+        &root,
+        "axol.toml",
+        "name = \"app\"\nversion = \"1.0.0\"\nentry = \"app\"\n",
+    );
+    write_file(
+        &root,
+        "app/mod.fire",
+        "import(\"io\") as io;\nimport(\"/lib\") as lib;\nfunc main() { io:println(lib:x); }\n",
+    );
+    write_file(&root, "app/lib/mod.fire", "const x = 7;\n");
+
+    let output = run_project_in(&root, &[]);
+
+    assert_clean_success(&output);
+    assert_eq!(stdout(&output), "7\n");
+
+    // A project whose entry folder has no mod.fire.
+    write_file(&root, "axol.toml", "name = \"app\"\nversion = \"1.0.0\"\n");
+    let output = run_project_in(&root, &[]);
+
+    assert_failure(&output);
+    assert_stderr_contains(&output, "does not exist");
 }
 
 // ---------------------------------------------------------------- io output
@@ -272,50 +404,49 @@ fn read_byte_returns_bytes_then_nil() {
 
 // ---------------------------------------------------------------- import
 
+const IO: &str = "import(\"io\") as io;\n";
+
 #[test]
-fn local_import_is_relative_to_the_importing_file() {
-    let dir = temp_dir("import-relative");
-    write_file(
-        &dir,
-        "app/main.fire",
-        r#"import("io") as io;
-import("./lib/a.fire") as a;
-
-func main() {
-    io:println(a:name());
-}
-"#,
+fn folders_files_and_root_paths() {
+    let out = project_ok(
+        "import-paths",
+        &[
+            (
+                "src/mod.fire",
+                "import(\"io\") as io;\nimport(\"./app\") as app;\nfunc main() { io:println(app:name()); }\n",
+            ),
+            (
+                "src/app/mod.fire",
+                "import(\"./a\") as _a;\nfunc name() { return \"app>\" .. _a:name(); }\n",
+            ),
+            (
+                "src/app/a.fire",
+                "import(\"/shared\") as _shared;\nfunc name() { return \"a>\" .. _shared:name(); }\n",
+            ),
+            (
+                "src/shared/mod.fire",
+                "import(\"./deep/inner\") as _inner;\nfunc name() { return \"shared>\" .. _inner:name(); }\n",
+            ),
+            (
+                "src/shared/deep/inner/mod.fire",
+                "func name() { return \"inner\"; }\n",
+            ),
+        ],
     );
-    write_file(
-        &dir,
-        "app/lib/a.fire",
-        "import(\"./b.fire\") as b;\nfunc name() { return \"a>\" .. b:name(); }\n",
-    );
-    write_file(
-        &dir,
-        "app/lib/b.fire",
-        "import(\"../../shared/c.fire\") as c;\nfunc name() { return \"b>\" .. c:name(); }\n",
-    );
-    write_file(&dir, "shared/c.fire", "func name() { return \"c\"; }\n");
 
-    // The cwd is not the entry's directory: imports must not depend on it.
-    let cwd = temp_dir("import-relative-cwd");
-    let entry = dir.join("app/main.fire").to_string_lossy().into_owned();
-    let output = run_axol(&["run", &entry], &cwd);
-
-    assert_clean_success(&output);
-    assert_eq!(stdout(&output), "a>b>c\n");
+    assert_eq!(out, "app>a>shared>inner\n");
 }
 
 #[test]
 fn module_imported_twice_is_loaded_once() {
-    let dir = temp_dir("import-cache");
-    write_file(
-        &dir,
-        "main.fire",
-        r#"import("io") as io;
-import("./first.fire") as first;
-import("./second.fire") as second;
+    let out = project_ok(
+        "import-cache",
+        &[
+            (
+                "src/mod.fire",
+                r#"import("io") as io;
+import("./first") as first;
+import("/second") as second;
 
 func main() {
     first:bump();
@@ -323,127 +454,302 @@ func main() {
     io:println(second:count());
 }
 "#,
-    );
-    write_file(
-        &dir,
-        "counter.fire",
-        r#"import("io") as io;
+            ),
+            (
+                "src/counter/mod.fire",
+                r#"import("io") as _io;
 
 var count = 0;
-var loaded = load();
+var _loaded = load();
 
 func load() {
-    io:println("counter loaded");
+    _io:println("counter loaded");
     return true;
 }
 
 func bump() { count += 1; }
 func get() { return count; }
 "#,
-    );
-    write_file(
-        &dir,
-        "first.fire",
-        "import(\"./counter.fire\") as counter;\nfunc bump() { counter:bump(); }\n",
-    );
-    write_file(
-        &dir,
-        "second.fire",
-        "import(\"./counter.fire\") as counter;\nfunc count() { return counter:get(); }\n",
+            ),
+            (
+                "src/first.fire",
+                "import(\"./counter\") as counter;\nfunc bump() { counter:bump(); }\n",
+            ),
+            (
+                "src/second.fire",
+                "import(\"/counter\") as counter;\nfunc count() { return counter:get(); }\n",
+            ),
+        ],
     );
 
-    let output = run_file(&dir.join("main.fire"));
-
-    assert_clean_success(&output);
-    assert_eq!(stdout(&output), "counter loaded\n2\n");
+    assert_eq!(out, "counter loaded\n2\n");
 }
 
 #[test]
 fn cyclic_import_terminates() {
-    let dir = temp_dir("import-cycle");
-    write_file(
-        &dir,
-        "main.fire",
-        "import(\"io\") as io;\nimport(\"./a.fire\") as a;\nfunc main() { io:println(a:name()); }\n",
-    );
-    write_file(
-        &dir,
-        "a.fire",
-        "import(\"./b.fire\") as b;\nfunc name() { return \"a\"; }\n",
-    );
-    write_file(
-        &dir,
-        "b.fire",
-        "import(\"./a.fire\") as a;\nfunc name() { return \"b\"; }\n",
+    let out = project_ok(
+        "import-cycle",
+        &[
+            (
+                "src/mod.fire",
+                "import(\"io\") as io;\nimport(\"./a\") as a;\nfunc main() { io:println(a:name()); }\n",
+            ),
+            (
+                "src/a.fire",
+                "import(\"./b\") as b;\nfunc name() { return \"a\"; }\n",
+            ),
+            (
+                "src/b.fire",
+                "import(\"./a\") as a;\nfunc name() { return \"b\"; }\n",
+            ),
+        ],
     );
 
-    let output = run_file(&dir.join("main.fire"));
+    assert_eq!(out, "a\n");
 
-    assert_clean_success(&output);
-    assert_eq!(stdout(&output), "a\n");
+    // A cycle back to the entry gets the entry itself.
+    let out = project_ok(
+        "import-cycle-entry",
+        &[
+            (
+                "src/mod.fire",
+                "import(\"io\") as io;\nimport(\"./a\") as a;\nfunc tag() { return \"entry\"; }\nfunc main() { io:println(a:back()); }\n",
+            ),
+            (
+                "src/a.fire",
+                "import(\"/\") as root;\nfunc back() { return root:tag(); }\n",
+            ),
+        ],
+    );
+
+    assert_eq!(out, "entry\n");
 }
 
 #[test]
-fn unknown_module_fails() {
-    let dir = temp_dir("import-unknown");
-    let file = write_file(
-        &dir,
-        "main.fire",
-        "import(\"nope\") as n;\nfunc main() {}\n",
-    );
+fn unknown_std_module_fails() {
+    let error = run_err("import-unknown", "import(\"nope\") as n;\nfunc main() {}\n");
 
-    let output = run_file(&file);
-
-    assert_failure(&output);
-    assert_stderr_contains(&output, "module 'nope' not found");
+    assert!(error.contains("module 'nope' not found"), "{error}");
 }
 
 #[test]
 fn missing_local_module_fails() {
-    let dir = temp_dir("import-missing");
-    let file = write_file(
-        &dir,
-        "main.fire",
-        "import(\"./missing.fire\") as m;\nfunc main() {}\n",
+    let error = project_err(
+        "import-missing",
+        &[(
+            "src/mod.fire",
+            "import(\"./missing\") as m;\nfunc main() {}\n",
+        )],
     );
 
-    let output = run_file(&file);
-
-    assert_failure(&output);
-    assert_stderr_contains(&output, "local module");
-    assert_stderr_contains(&output, "missing.fire");
+    assert!(error.contains("import(\"./missing\") failed"), "{error}");
+    assert!(
+        error.contains("module not found: no missing.fire or missing/mod.fire"),
+        "{error}"
+    );
 }
 
 #[test]
 fn import_requires_a_string() {
-    let dir = temp_dir("import-not-string");
-    let file = write_file(&dir, "main.fire", "import(1) as m;\nfunc main() {}\n");
+    let error = run_err("import-not-string", "import(1) as m;\nfunc main() {}\n");
 
-    let output = run_file(&file);
+    assert!(error.contains("import() expected a string path"), "{error}");
+}
 
-    assert_failure(&output);
-    assert_stderr_contains(&output, "import() expected a string path");
+#[test]
+fn single_files_import_only_the_std() {
+    for path in ["./x", "/x", "./x/y"] {
+        let source = format!("{IO}import(\"{path}\") as x;\nfunc main() {{}}\n");
+        let error = run_err("import-single-file", &source);
+
+        assert!(
+            error.contains("local imports need a project: create one with axol new"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn bad_import_paths_fail() {
+    let cases = [
+        ("./util.fire", "import paths never end in .fire"),
+        ("/util.fire", "import paths never end in .fire"),
+        ("../util", "'..' is not allowed in import paths"),
+        ("./a/../util", "'..' is not allowed in import paths"),
+        ("util/x", "must start with"),
+    ];
+
+    for (path, expected) in cases {
+        let error = project_err(
+            "import-bad-path",
+            &[
+                (
+                    "src/mod.fire",
+                    &format!("import(\"{path}\") as m;\nfunc main() {{}}\n"),
+                ),
+                ("src/util.fire", "const x = 1;\n"),
+            ],
+        );
+
+        assert!(error.contains(expected), "{path}: {error}");
+    }
+}
+
+#[test]
+fn file_and_folder_with_the_same_name_are_ambiguous() {
+    let error = project_err(
+        "import-ambiguous",
+        &[
+            ("src/mod.fire", "import(\"./x\") as x;\nfunc main() {}\n"),
+            ("src/x.fire", "const a = 1;\n"),
+            ("src/x/mod.fire", "const a = 2;\n"),
+        ],
+    );
+
+    assert!(
+        error.contains("ambiguous: both x.fire and x/mod.fire exist"),
+        "{error}"
+    );
+}
+
+#[test]
+fn files_are_private_to_their_folder() {
+    // shapes/circle.fire is not a mod.fire: only shapes/ can import it.
+    for path in ["./shapes/circle", "/shapes/circle"] {
+        let error = project_err(
+            "import-private-file",
+            &[
+                (
+                    "src/mod.fire",
+                    &format!("import(\"{path}\") as c;\nfunc main() {{}}\n"),
+                ),
+                ("src/shapes/mod.fire", "import(\"./circle\") as _circle;\n"),
+                ("src/shapes/circle.fire", "const r = 1;\n"),
+            ],
+        );
+
+        assert!(
+            error.contains("circle.fire is private to its folder"),
+            "{path}: {error}"
+        );
+    }
+
+    // A root file, from a subfolder.
+    let error = project_err(
+        "import-private-root-file",
+        &[
+            (
+                "src/mod.fire",
+                "import(\"./sub\") as sub;\nfunc main() {}\n",
+            ),
+            ("src/helper.fire", "const x = 1;\n"),
+            ("src/sub/mod.fire", "import(\"/helper\") as h;\n"),
+        ],
+    );
+
+    assert!(
+        error.contains("helper.fire is private to its folder"),
+        "{error}"
+    );
+}
+
+#[test]
+fn underscore_names_are_not_exported() {
+    let files = |body: &str| {
+        [
+            ("src/mod.fire".to_string(), format!("{IO}import(\"./m\") as m;\nfunc main() {{ {body} }}\n")),
+            (
+                "src/m/mod.fire".to_string(),
+                "import(\"io\") as io;\nimport(\"math\") as _math;\nconst _secret = 1;\nconst __dunder = 2;\nfunc _hidden() { return 3; }\nconst shown = 4;\nfunc visible() { return _secret + __dunder + _hidden(); }\n"
+                    .to_string(),
+            ),
+        ]
+    };
+
+    let run = |name: &str, body: &str| {
+        let files = files(body);
+        let refs: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(p, s)| (p.as_str(), s.as_str()))
+            .collect();
+        let root = write_project(name, &refs);
+        run_project_in(&root, &[])
+    };
+
+    // Public names, `as io` included.
+    let output = run(
+        "privacy-ok",
+        "io:println(m:shown, m:visible()); m:io:println(\"via m\");",
+    );
+    assert_clean_success(&output);
+    assert_eq!(stdout(&output), "4 6\nvia m\n");
+
+    // Private names fail exactly like a missing member.
+    for name in ["_secret", "__dunder", "_hidden", "_math", "nope"] {
+        let output = run("privacy-hidden", &format!("io:println(m:{name});"));
+
+        assert_failure(&output);
+        assert_stderr_contains(&output, &format!("attribute not found: '{name}'"));
+    }
+}
+
+#[test]
+fn reexport_through_a_private_import() {
+    let out = project_ok(
+        "import-reexport",
+        &[
+            (
+                "src/mod.fire",
+                "import(\"io\") as io;\nimport(\"./api\") as api;\nfunc main() { io:println(api:foo(), api:version); }\n",
+            ),
+            (
+                "src/api/mod.fire",
+                "import(\"./myfile\") as _myfile;\n_myfile:foo as foo;\nconst version = \"1\";\n",
+            ),
+            ("src/api/myfile.fire", "func foo() { return \"foo!\"; }\n"),
+        ],
+    );
+
+    assert_eq!(out, "foo! 1\n");
+}
+
+#[test]
+fn special_methods_are_not_private() {
+    let out = project_ok(
+        "import-special-methods",
+        &[
+            (
+                "src/mod.fire",
+                "import(\"io\") as io;\nimport(\"./geo\") as geo;\nfunc main() { io:println(geo:Point(1, 2)); }\n",
+            ),
+            (
+                "src/geo/mod.fire",
+                "type Point {\n    var x: int;\n    var y: int;\n    func __new(x, y) { return Point:{x = x, y = y}; }\n    func __string(self) { return \"P\"; }\n}\n",
+            ),
+        ],
+    );
+
+    assert_eq!(out, "P\n");
 }
 
 #[test]
 fn error_in_imported_module_points_to_that_module() {
-    let dir = temp_dir("import-error");
-    write_file(
-        &dir,
-        "main.fire",
-        "import(\"./broken.fire\") as broken;\nfunc main() { broken:fail(); }\n",
-    );
-    write_file(
-        &dir,
-        "broken.fire",
-        "type P { var x: int; }\n\nfunc fail() {\n    var p = P:{x = 1};\n    return p.missing;\n}\n",
+    let error = project_err(
+        "import-error",
+        &[
+            (
+                "src/mod.fire",
+                "import(\"./broken\") as broken;\nfunc main() { broken:fail(); }\n",
+            ),
+            (
+                "src/broken.fire",
+                "type P { var x: int; }\n\nfunc fail() {\n    var p = P:{x = 1};\n    return p.missing;\n}\n",
+            ),
+        ],
     );
 
-    let output = run_file(&dir.join("main.fire"));
-
-    assert_failure(&output);
-    assert_stderr_contains(&output, "broken.fire, line 5");
-    assert_stderr_contains(&output, "attribute not found: 'missing'");
+    assert!(error.contains("broken.fire, line 5"), "{error}");
+    assert!(error.contains("attribute not found: 'missing'"), "{error}");
 }
 
 // ---------------------------------------------------------------- errors
@@ -488,5 +794,6 @@ fn no_arguments_prints_help() {
 
     assert_clean_success(&output);
     assert_stdout_contains(&output, "USAGE:");
-    assert_stdout_contains(&output, "run --script <file>");
+    assert_stdout_contains(&output, "new <name>");
+    assert_stdout_contains(&output, "run <file.fire>");
 }
