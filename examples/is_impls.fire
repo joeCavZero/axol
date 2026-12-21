@@ -1,0 +1,61 @@
+import("io") as io;
+
+type Person {
+    var __type = Person;
+    var name: string;
+    var age: int;
+
+    func greet(self) {
+        return "hello, " .. self.name;
+    }
+}
+
+// Same fields as Person, but no `__type`: it only matches structurally.
+type User {
+    var name: string;
+    var age: int;
+}
+
+const number = [int, uint, f32, f64];
+
+func check(name, result) {
+    io:println(name .. ":", result);
+}
+
+func main() {
+    var p = Person:{name = "Joe", age = 21};
+    var u = User:{name = "Mary", age = 30};
+
+    io:println("primitives");
+    check("1 is int", 1 is int);
+    check("1 is uint", 1 is uint);
+    check("1u is uint", 1u is uint);
+    check("1.5 is f32", 1.5 is f32);
+    check("\"s\" is string", "s" is string);
+    check("true is bool", true is bool);
+    check("nil is type nil", nil is type nil);
+
+    io:println("any");
+    check("1 is any", 1 is any);
+    check("1 impls any", 1 impls any);
+
+    io:println("containers and types");
+    check("[1] is vec", [1] is vec);
+    check("{} is map", {} is map);
+    check("{} is vec", {} is vec);
+    check("int is type type", int is type type);
+    check("check is func", check is func);
+
+    io:println("custom types");
+    check("p is Person", p is Person);
+    check("p is User", p is User);
+    check("u is User", u is User);
+    check("u impls User", u impls User);
+    check("p impls User", p impls User);
+    check("u impls Person", u impls Person);
+    io:println(p.greet());
+
+    io:println("impls with a vec of types");
+    check("1 impls number", 1 impls number);
+    check("\"a\" impls number", "a" impls number);
+}

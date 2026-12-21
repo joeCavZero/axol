@@ -22,6 +22,16 @@ pub enum AxolRunMode {
 /// Loads and runs a `.fire` file. Every error comes back already formatted,
 /// ready to be printed to stderr.
 pub fn execute_file(entry: &str, mode: AxolRunMode) -> Result<(), String> {
+    execute_file_with_env(FireEnv::new(), entry, mode)
+}
+
+/// `execute_file` on a given environment, for example one with another
+/// garbage collector interval.
+pub fn execute_file_with_env(
+    mut fire: FireEnv,
+    entry: &str,
+    mode: AxolRunMode,
+) -> Result<(), String> {
     let entry_path = match fs::canonicalize(entry) {
         Ok(entry_path) => entry_path,
 
@@ -34,7 +44,6 @@ pub fn execute_file(entry: &str, mode: AxolRunMode) -> Result<(), String> {
         return Err(format!("'{entry}' is not a file"));
     }
 
-    let mut fire = FireEnv::new();
     let mut core = FireUnit::library();
     let error_sources = FireErrorSources::new();
     error_sources.insert_path(0, &entry_path);
