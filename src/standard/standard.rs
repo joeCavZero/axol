@@ -2,30 +2,55 @@ use std::collections::HashMap;
 
 use fire::prelude::*;
 
+use crate::execute::AxolRunOptions;
 use crate::standard::*;
 
 /// Native std modules, by the name `import` resolves them with.
 pub type AxolStandardRegistry = HashMap<String, FireUnit>;
 
+type AxolModuleSetup = fn(&mut FireEnv) -> Result<FireUnit, FireError>;
+
 /// Builds the std modules and registers the ecosystem's native globals (the
 /// `is` and `impls` operations) and hooks (constructors, see `customs`) in
 /// `unit`, the core unit every loaded file uses. It runs before `import::setup`, so imported modules see them too.
-pub fn setup(fire: &mut FireEnv, unit: &mut FireUnit) -> Result<AxolStandardRegistry, FireError> {
+pub fn setup(
+    fire: &mut FireEnv,
+    unit: &mut FireUnit,
+    options: &AxolRunOptions,
+) -> Result<AxolStandardRegistry, FireError> {
     let mut registry = HashMap::new();
 
-    match io::setup(fire) {
-        Ok(io_unit) => {
-            registry.insert("io".to_string(), io_unit);
-        }
+    let modules: [(&str, AxolModuleSetup); 11] = [
+        ("io", io::setup),
+        ("threads", thread::setup),
+        ("math", math::setup),
+        ("strings", strings::setup),
+        ("random", random::setup),
+        ("time", time::setup),
+        ("process", process::setup),
+        ("path", path::setup),
+        ("fs", fs::setup),
+        ("net", net::setup),
+        ("ffi", ffi::setup),
+    ];
 
-        Err(e) => {
-            return Err(e);
+    for (name, module_setup) in modules {
+        match module_setup(fire) {
+            Ok(module) => {
+                pin_globals(fire, &module);
+                registry.insert(name.to_string(), module);
+            }
+
+            Err(e) => {
+                return Err(e);
+            }
         }
     }
 
-    match thread::setup(fire) {
-        Ok(threads_unit) => {
-            registry.insert("threads".to_string(), threads_unit);
+    match os::setup(fire, options.args.clone()) {
+        Ok(module) => {
+            pin_globals(fire, &module);
+            registry.insert("os".to_string(), module);
         }
 
         Err(e) => {
@@ -58,4 +83,21 @@ pub fn setup(fire: &mut FireEnv, unit: &mut FireUnit) -> Result<AxolStandardRegi
     }
 
     Ok(registry)
+}
+
+/// Pins the values of a std module. They are only reachable from the
+/// program once the module is imported, so the collector could otherwise
+/// free them before that (or free a type a native function still uses).
+fn pin_globals(fire: &mut FireEnv, module: &FireUnit) {
+    let ptrs: Vec<FireHeapPtr> = module
+        .globals()
+        .values()
+        .map(|value| match value {
+            FireBinded::Mutable(ptr) | FireBinded::Immutable(ptr) => *ptr,
+        })
+        .collect();
+
+    for ptr in ptrs {
+        fire.pinned_mut().insert(ptr);
+    }
 }

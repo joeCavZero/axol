@@ -1,0 +1,42 @@
+import("io") as io;
+import("strings") as strings;
+
+type Point {
+    var x: int;
+    var y: int;
+
+    func __string(self) {
+        return "(" .. strings:from(self.x) .. ", " .. strings:from(self.y) .. ")";
+    }
+}
+
+func main() {
+    const word = "ação";
+
+    io:println("== characters, not bytes ==");
+    io:println(word, "len =", strings:len(word), "byte_len =", strings:byte_len(word));
+    io:println("reverse:", strings:reverse(word));
+    io:println("slice(1, 3):", strings:slice(word, 1, 3));
+    io:println("chars:", strings:chars(word));
+
+    io:println("== search ==");
+    io:println("find:", strings:find("banana", "an"), "rfind:", strings:rfind("banana", "an"));
+    io:println("missing:", strings:find("banana", "x"));
+
+    io:println("== split and join ==");
+    const parts = strings:split("a,b,,c", ",");
+    io:println(parts);
+    io:println(strings:join(parts, " | "));
+    io:println(strings:lines("one\r\ntwo\nthree\n"));
+    io:println(strings:words("  many   spaces\there "));
+
+    io:println("== building ==");
+    io:println(strings:upper("fire"), strings:repeat("ab", 3), strings:replace("a-b-c", "-", "+"));
+    io:println("[" .. strings:pad_start("42", 6, " ") .. "]", "[" .. strings:pad_end("42", 6, ".") .. "]");
+
+    io:println("== parsing ==");
+    io:println(strings:parse_int("-12"), strings:parse_int(" 12"), strings:parse_uint("7"), strings:parse_float("2.5"));
+
+    io:println("== from ==");
+    io:println(strings:from([1, "two", Point:{x = 3, y = 4}]));
+}

@@ -5,6 +5,8 @@ pub enum AxolCLI {
     Run {
         entry: Option<String>,
         mode: AxolRunMode,
+        /// Everything after the file, passed to the program as `os:args()`.
+        args: Vec<String>,
     },
     Version,
     Help,
@@ -31,19 +33,21 @@ impl AxolCLI {
     /// `1` on error.
     pub fn run(&self) -> i32 {
         match self {
-            Self::Run { entry, mode } => {
+            Self::Run { entry, mode, args } => {
                 let entry = match entry {
                     Some(entry) => entry,
 
                     None => {
                         eprintln!(
-                            "axol run: missing file to run (usage: axol run [--script] <file.fire>)"
+                            "axol run: missing file to run (usage: axol run [--script] <file.fire> [args...])"
                         );
                         return 1;
                     }
                 };
 
-                match execute_file(entry, *mode) {
+                let options = AxolRunOptions { args: args.clone() };
+
+                match execute_file(entry, *mode, &options) {
                     Ok(()) => 0,
 
                     Err(e) => {
@@ -66,29 +70,35 @@ impl AxolCLI {
     }
 }
 
-/// Parses the arguments after `run`: an optional `--script` / `-s` flag and
-/// one file. Anything else falls back to the help.
+/// Parses the arguments after `run`: optional flags (`--script` / `-s`),
+/// the file, then the program's arguments. Everything after the file goes
+/// to the program, flags included (`axol run a.fire -s x` passes `-s`,
+/// `x`). An unknown flag before the file falls back to the help.
 fn parse_run(args: impl Iterator<Item = String>) -> AxolCLI {
     let mut entry = None;
     let mut mode = AxolRunMode::Program;
+    let mut program_args = Vec::new();
 
     for arg in args {
+        if entry.is_some() {
+            program_args.push(arg);
+            continue;
+        }
+
         match arg.as_str() {
             "--script" | "-s" => mode = AxolRunMode::Script,
 
             _ if arg.starts_with('-') => return AxolCLI::Help,
 
-            _ => {
-                if entry.is_some() {
-                    return AxolCLI::Help;
-                }
-
-                entry = Some(arg);
-            }
+            _ => entry = Some(arg),
         }
     }
 
-    AxolCLI::Run { entry, mode }
+    AxolCLI::Run {
+        entry,
+        mode,
+        args: program_args,
+    }
 }
 
 fn print_version() {
@@ -104,8 +114,11 @@ USAGE:
     axol <COMMAND>
 
 COMMANDS:
-    run <file>                    Run a source file in program mode (calls main)
-    run --script <file>           Run a source file in script mode (alias: -s)
+    run <file> [args...]          Run a source file in program mode (calls main)
+    run --script <file> [args...] Run a source file in script mode (alias: -s)
+
+    Arguments after the file go to the program (os:args()), even when they
+    look like flags.
     version                       Show Axol version
     help                          Show this help
 "
@@ -129,28 +142,52 @@ mod tests {
             parse(&["run", "a.fire"]),
             AxolCLI::Run {
                 entry: Some("a.fire".into()),
-                mode: AxolRunMode::Program
+                mode: AxolRunMode::Program,
+                args: vec![]
             }
         );
         assert_eq!(
             parse(&["run", "--script", "a.fire"]),
             AxolCLI::Run {
                 entry: Some("a.fire".into()),
-                mode: AxolRunMode::Script
+                mode: AxolRunMode::Script,
+                args: vec![]
             }
         );
         assert_eq!(
             parse(&["run", "-s", "a.fire"]),
             AxolCLI::Run {
                 entry: Some("a.fire".into()),
-                mode: AxolRunMode::Script
+                mode: AxolRunMode::Script,
+                args: vec![]
             }
         );
         assert_eq!(
             parse(&["run"]),
             AxolCLI::Run {
                 entry: None,
-                mode: AxolRunMode::Program
+                mode: AxolRunMode::Program,
+                args: vec![]
+            }
+        );
+    }
+
+    #[test]
+    fn arguments_after_the_file_go_to_the_program() {
+        assert_eq!(
+            parse(&["run", "a.fire", "x", "-s", "y"]),
+            AxolCLI::Run {
+                entry: Some("a.fire".into()),
+                mode: AxolRunMode::Program,
+                args: vec!["x".into(), "-s".into(), "y".into()]
+            }
+        );
+        assert_eq!(
+            parse(&["run", "--script", "a.fire", "b.fire"]),
+            AxolCLI::Run {
+                entry: Some("a.fire".into()),
+                mode: AxolRunMode::Script,
+                args: vec!["b.fire".into()]
             }
         );
     }
@@ -160,7 +197,6 @@ mod tests {
         assert_eq!(parse(&[]), AxolCLI::Help);
         assert_eq!(parse(&["nope"]), AxolCLI::Help);
         assert_eq!(parse(&["run", "--nope", "a.fire"]), AxolCLI::Help);
-        assert_eq!(parse(&["run", "a.fire", "b.fire"]), AxolCLI::Help);
         assert_eq!(parse(&["-v"]), AxolCLI::Version);
     }
 }

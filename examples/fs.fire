@@ -1,0 +1,41 @@
+import("io") as io;
+import("fs") as fs;
+import("os") as os;
+import("path") as path;
+import("process") as process;
+import("strings") as strings;
+
+func main() {
+    // A directory of our own under the system's temporary directory.
+    const dir = path:join(os:temp_dir(), "axol-fs-example-" .. strings:from(process:pid()));
+    fs:create_dir_all(dir);
+
+    const notes = path:join(dir, "notes.txt");
+    fs:write(notes, "first line\r\nsecond line\n");
+    fs:append(notes, "third line\n");
+    fs:write_bytes(path:join(dir, "data.bin"), [0b, 159b, 255b]);
+    fs:create_dir(path:join(dir, "sub"));
+
+    io:println("entries:", fs:list_dir(dir));
+    io:println("notes.txt is a file:", fs:is_file(notes), "size:", fs:metadata(notes).size);
+    io:println("bytes:", fs:read_bytes(path:join(dir, "data.bin")));
+
+    io:println("== line by line ==");
+    const f = fs:open(notes, "read");
+    var line = f.read_line();
+
+    while line != nil {
+        io:println("line:", line);
+        line = f.read_line();
+    }
+
+    f.close();
+
+    io:println("== copy and rename ==");
+    const copied = fs:copy(notes, path:join(dir, "copy.txt"));
+    fs:rename(path:join(dir, "copy.txt"), path:join(dir, "moved.txt"));
+    io:println("copied", copied, "bytes; entries:", fs:list_dir(dir));
+
+    fs:remove_dir_all(dir);
+    io:println("cleaned up:", !fs:exists(dir));
+}

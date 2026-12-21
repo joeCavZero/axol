@@ -159,3 +159,117 @@ pub fn run_script_source(name: &str, source: &str) -> Output {
 
     run_axol(&["run", "--script", &file], &dir)
 }
+
+/// Runs `source` in program mode, asserts it succeeded without stderr and
+/// returns its stdout.
+pub fn run_ok(name: &str, source: &str) -> String {
+    let output = run_source(name, source);
+
+    assert_clean_success(&output);
+
+    stdout(&output)
+}
+
+/// Runs `source` in program mode, asserts it failed with exit code 1 and
+/// returns its stderr.
+pub fn run_err(name: &str, source: &str) -> String {
+    let output = run_source(name, source);
+
+    assert_failure(&output);
+
+    stderr(&output)
+}
+
+/// A program importing `modules` (as their own names) whose `main` is
+/// `body`.
+pub fn program(modules: &[&str], body: &str) -> String {
+    let mut source = String::new();
+
+    for module in modules {
+        source.push_str(&format!("import(\"{module}\") as {module};\n"));
+    }
+
+    source.push_str("\nfunc main() {\n");
+    source.push_str(body);
+    source.push_str("\n}\n");
+
+    source
+}
+
+/// Runs `source` in program mode with `program_args` after the file and
+/// `envs` added to the environment.
+pub fn run_source_with(
+    name: &str,
+    source: &str,
+    program_args: &[&str],
+    envs: &[(&str, &str)],
+) -> Output {
+    let dir = temp_dir(name);
+    let file = write_file(&dir, &format!("{name}.fire"), source);
+    let file = file.to_string_lossy().into_owned();
+
+    let mut command = Command::new(axol_bin());
+    command
+        .arg("run")
+        .arg(&file)
+        .args(program_args)
+        .current_dir(&dir)
+        .env("NO_COLOR", "1")
+        .stdin(Stdio::null());
+
+    for (key, value) in envs {
+        command.env(key, value);
+    }
+
+    command.output().expect("failed to run axol")
+}
+
+/// Runs `source` in program mode, killing it if it takes longer than
+/// `seconds`: a test fails instead of hanging `cargo test`.
+pub fn run_source_with_timeout(name: &str, source: &str, seconds: u64) -> Output {
+    let dir = temp_dir(name);
+    let file = write_file(&dir, &format!("{name}.fire"), source);
+
+    let mut child = Command::new(axol_bin())
+        .arg("run")
+        .arg(&file)
+        .current_dir(&dir)
+        .env("NO_COLOR", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("failed to run axol");
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
+
+    loop {
+        match child.try_wait().expect("failed to poll axol") {
+            Some(_) => break,
+
+            None if std::time::Instant::now() >= deadline => {
+                let _ = child.kill();
+                let output = child.wait_with_output().expect("failed to collect axol");
+
+                panic!(
+                    "{name} did not finish in {seconds}s\nstdout:\n{}\nstderr:\n{}",
+                    stdout(&output),
+                    stderr(&output)
+                );
+            }
+
+            None => std::thread::sleep(std::time::Duration::from_millis(20)),
+        }
+    }
+
+    child.wait_with_output().expect("failed to collect axol")
+}
+
+/// `run_source_with_timeout` that must succeed cleanly; returns stdout.
+pub fn run_ok_with_timeout(name: &str, source: &str, seconds: u64) -> String {
+    let output = run_source_with_timeout(name, source, seconds);
+
+    assert_clean_success(&output);
+
+    stdout(&output)
+}

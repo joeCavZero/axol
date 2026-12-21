@@ -1,0 +1,145 @@
+# The Axol std
+
+Native modules every Axol program can import by name:
+
+```fire
+import("io") as io;
+import("strings") as strings;
+
+func main() {
+    io:println(strings:upper("fire"));
+}
+```
+
+Every module follows the rules below. A module's own page lists its
+functions.
+
+## Modules
+
+| Module                    | What it does                                                          |
+|---------------------------|-----------------------------------------------------------------------|
+| [`io`](../../src/standard/io.rs) | standard input and output                                      |
+| [`threads`](../../src/standard/thread.rs) | green threads: `spawn`, `yield`, `sleep`                |
+| [`math`](math.md)         | float functions, `abs`/`min`/`max`/`clamp`, `gcd`/`lcm`, constants    |
+| [`strings`](strings.md)   | string functions that count characters, parsing, `from(value)`        |
+| [`random`](random.md)     | seedable pseudo-random numbers (not cryptographic)                    |
+| [`time`](time.md)         | clock, UTC dates, formatting and ISO 8601                             |
+| [`os`](os.md)             | platform, environment, current directory, program arguments           |
+| [`process`](process.md)   | pid, exit, running programs and child processes                       |
+| [`path`](path.md)         | lexical path manipulation (no disk access)                            |
+| [`fs`](fs.md)             | files, directories and the `fs:File` handle                           |
+| [`net`](net.md)           | addresses, TCP and UDP, with non-blocking `try_*` variants            |
+| [`ffi`](ffi.md)           | calling C functions in dynamic libraries (unsafe by nature)           |
+
+## One thing, one place
+
+Each feature lives in exactly one module:
+
+| Feature                                                   | Where                 |
+|-----------------------------------------------------------|-----------------------|
+| environment variables, current directory, script arguments, platform | `os`       |
+| process id, exiting, running other programs               | `process`             |
+| joining and splitting paths (no disk access)              | `path`                |
+| reading and writing the disk                              | `fs`                  |
+| sleeping                                                  | `threads:sleep(ms)`   |
+| powers                                                    | the `**` operator     |
+| turning a value into text                                 | `strings:from(x)` (what `io:print` writes) |
+
+## `nil` means absent, an error means failed
+
+A function returns `nil` when the thing it looks for is not there, and fails
+when it could not do its job:
+
+| `nil` (absent)                                  | error (failed)                          |
+|-------------------------------------------------|-----------------------------------------|
+| end of input (`io:read_line()`)                 | a file that cannot be opened            |
+| `strings:find` with no match                    | a refused connection                    |
+| `strings:parse_int("abc")`                      | an index out of range                   |
+| an environment variable that is not set         | an argument of the wrong type           |
+
+Where failing is common, a predicate lets you check first (`fs:exists`,
+`net:is_ip`, ...). An error can also be caught at the call with Fire's `try`:
+`try fs:read("a.txt") else ""`.
+
+### Error messages
+
+An error names the call that failed, says what failed and, when the system
+was involved, ends with the system's message:
+
+```text
+fs:read() failed to read 'a.txt': No such file or directory (os error 2)
+math:sqrt() expected f32 or f64 as argument 1, got int: use 'x as f64'
+```
+
+A method of a handle names its type: `fs:File.read_line() called on a closed file`.
+
+### Arity
+
+Every function checks how many arguments it got:
+
+```text
+strings:slice() expected 3 arguments, got 2
+process:run() expected 2 to 3 arguments, got 1
+```
+
+## Values
+
+- Indexes, sizes, counts and times are `int`, like Fire's own indexing.
+  When a negative value makes no sense, it is an error.
+- Bytes are a `vec` of `byte`.
+- Paths are `string`.
+- Fire never converts implicitly, and neither does the std: a function that
+  expects an `int` rejects a `uint` or an `f64`.
+
+## Handles
+
+An open resource (a file, a socket, a child process, a library) is an object
+of a type the module exports, such as `fs:File`:
+
+```fire
+var f = fs:open("notes.txt", "read");
+
+io:println(f is fs:File);   // true
+io:println(f.read_line());
+
+f.close();
+f.close();                  // closing twice is fine
+f.read_line();              // error: fs:File.read_line() called on a closed file
+```
+
+- The object carries the type in its `__type` field, so `is` works.
+- Closing is explicit. A handle that is never closed stays open until the
+  process ends: Fire's collector does not tell Axol when an object dies.
+
+## Structured data and options
+
+- Structured results (file metadata, a date, the output of a process, a UDP
+  packet) are objects of exported types too (`fs:Metadata`, `time:Date`,
+  ...), so `x is time:Date` works.
+- Options are passed as a map with string keys, since Fire has no anonymous
+  objects:
+
+  ```fire
+  process:run("ls", [], {"cwd" = "/tmp"});
+  ```
+
+  An unknown key is an error, so a misspelled option is never ignored.
+
+## Blocking and green threads
+
+Fire's threads are green threads that share one OS thread. A call that
+blocks (reading a large file, waiting for a connection or for a process)
+stops **every** Fire thread until it returns.
+
+Modules that wait on the outside world offer `try_*` variants that never
+block: they return `nil` (or an empty result) when nothing is ready yet. Use
+them in a loop with `threads:yield()` to let the other threads run:
+
+```fire
+var client = nil;
+
+while client == nil {
+    client = listener.try_accept();
+    threads:yield();
+}
+```

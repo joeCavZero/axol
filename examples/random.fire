@@ -1,0 +1,24 @@
+import("io") as io;
+import("random") as random;
+
+func main() {
+    // A fixed seed makes the output the same on every run.
+    random:seed(42);
+
+    io:print("dice:");
+
+    var i = 0;
+
+    while i < 10 {
+        io:print("", random:integer(1, 6));
+        i += 1;
+    }
+
+    io:println();
+    io:println("unsigned:", random:unsigned(10u, 20u));
+    io:println("coin:", random:boolean());
+    io:println("choice:", random:choice(["red", "green", "blue"]));
+
+    const deck = ["A", "K", "Q", "J"];
+    io:println("shuffled:", random:shuffle(deck), "original:", deck);
+}

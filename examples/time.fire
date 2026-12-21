@@ -1,0 +1,22 @@
+import("io") as io;
+import("time") as time;
+
+func main() {
+    // A fixed instant, so the output is the same on every run.
+    const ms = 1798031606042;
+
+    io:println("iso:", time:iso(ms));
+    io:println("format:", time:format(ms, "%d/%m/%Y %H:%M:%S.%L (weekday %u, day %j)"));
+
+    const d = time:date(ms);
+    io:println("date:", d.year, d.month, d.day, "weekday", d.weekday);
+    io:println("is a time:Date:", d is time:Date);
+    io:println("back to ms:", time:from_date(d) == ms);
+
+    io:println("epoch:", time:iso(0), "a day before:", time:iso(-86400000));
+    io:println("parse:", time:parse_iso("2000-02-29T12:00:00Z"), time:parse_iso("2001-02-29T12:00:00Z"));
+
+    // The clock itself changes on every run; only check its direction.
+    const start = time:monotonic_ns();
+    io:println("monotonic:", time:monotonic_ns() >= start);
+}

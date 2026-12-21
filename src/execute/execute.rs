@@ -19,10 +19,22 @@ pub enum AxolRunMode {
     Script,
 }
 
+/// What a run passes on to the program.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AxolRunOptions {
+    /// The arguments after the file (`axol run a.fire x y` gives `x`, `y`),
+    /// read with `os:args()`.
+    pub args: Vec<String>,
+}
+
 /// Loads and runs a `.fire` file. Every error comes back already formatted,
 /// ready to be printed to stderr.
-pub fn execute_file(entry: &str, mode: AxolRunMode) -> Result<(), String> {
-    execute_file_with_env(FireEnv::new(), entry, mode)
+pub fn execute_file(
+    entry: &str,
+    mode: AxolRunMode,
+    options: &AxolRunOptions,
+) -> Result<(), String> {
+    execute_file_with_env(FireEnv::new(), entry, mode, options)
 }
 
 /// `execute_file` on a given environment, for example one with another
@@ -31,6 +43,7 @@ pub fn execute_file_with_env(
     mut fire: FireEnv,
     entry: &str,
     mode: AxolRunMode,
+    options: &AxolRunOptions,
 ) -> Result<(), String> {
     let entry_path = match fs::canonicalize(entry) {
         Ok(entry_path) => entry_path,
@@ -48,7 +61,7 @@ pub fn execute_file_with_env(
     let error_sources = FireErrorSources::new();
     error_sources.insert_path(0, &entry_path);
 
-    let std_registry = match standard::setup(&mut fire, &mut core) {
+    let std_registry = match standard::setup(&mut fire, &mut core, options) {
         Ok(std_registry) => std_registry,
 
         Err(e) => {

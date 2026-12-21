@@ -1,0 +1,16 @@
+import("io") as io;
+import("os") as os;
+
+func main() {
+    const family = os:family();
+
+    io:println("family is unix or windows:", family == "unix" || family == "windows");
+    io:println("arguments:", os:args());
+    io:println("cpu_count >= 1:", os:cpu_count() >= 1);
+
+    os:set_env("AXOL_EXAMPLE", "fire");
+    io:println("AXOL_EXAMPLE =", os:env("AXOL_EXAMPLE"));
+
+    os:remove_env("AXOL_EXAMPLE");
+    io:println("after remove:", os:env("AXOL_EXAMPLE"));
+}

@@ -1,0 +1,68 @@
+import("io") as io;
+import("net") as net;
+import("strings") as strings;
+import("threads") as threads;
+
+// Fire vectors have no length; an empty one has nothing to walk.
+func is_empty(v) {
+    for each _ in v {
+        return false;
+    }
+
+    return true;
+}
+
+// Waits for the next bytes without blocking the other threads: `nil` once
+// the other side has closed.
+func receive(stream) {
+    var data = stream.try_read(1024);
+
+    while data != nil && is_empty(data) {
+        threads:yield();
+        data = stream.try_read(1024);
+    }
+
+    return data;
+}
+
+// Accepts one client and sends back everything it receives, until the
+// client closes.
+func serve(listener) {
+    var client = listener.try_accept();
+
+    while client == nil {
+        threads:yield();
+        client = listener.try_accept();
+    }
+
+    var data = receive(client);
+
+    while data != nil {
+        client.write_bytes(data);
+        data = receive(client);
+    }
+
+    client.close();
+    return "server done";
+}
+
+func main() {
+    const listener = net:listen("127.0.0.1:0");
+    const server = threads:spawn(serve, listener);
+
+    const conn = net:connect(listener.local_addr());
+
+    for each line in ["hello", "fire"] {
+        conn.write(line .. "\n");
+        io:print("echo:", strings:from_bytes(receive(conn)));
+    }
+
+    conn.close();
+
+    while !server.is_finished() {
+        threads:yield();
+    }
+
+    io:println(server.get());
+    listener.close();
+}

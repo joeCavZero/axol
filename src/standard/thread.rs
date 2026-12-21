@@ -18,9 +18,6 @@ use fire::prelude::*;
 
 use crate::standard::utils::*;
 
-type AxolNativeFunction =
-    fn(&mut FireNativeFunctionCallContext) -> Result<FireBindedCell, FireError>;
-
 pub fn setup(fire: &mut FireEnv) -> Result<FireUnit, FireError> {
     let mut module = FireUnit::library();
 

@@ -1,0 +1,44 @@
+import("io") as io;
+import("ffi") as ffi;
+import("os") as os;
+
+// The C math library of each system.
+func libm_path() {
+    const name = os:name();
+
+    if name == "macos" {
+        return "/usr/lib/libSystem.B.dylib";
+    }
+
+    if name == "windows" {
+        return "ucrtbase.dll";
+    }
+
+    return "libm.so.6";
+}
+
+func main() {
+    const libm = ffi:open(libm_path());
+
+    const sqrt = libm.bind("sqrt", ["f64"], "f64");
+    const pow = libm.bind("pow", ["f64", "f64"], "f64");
+    // C's `int` is "i32" on every supported system.
+    const ldexp = libm.bind("ldexp", ["f64", "i32"], "f64");
+    const sqrtf = libm.bind("sqrtf", ["f32"], "f32");
+
+    io:println("sqrt(2) =", sqrt(2.0f64));
+    io:println("pow(2, 10) =", pow(2.0f64, 10.0f64));
+    io:println("ldexp(1.5, 3) =", ldexp(1.5f64, 3));
+    io:println("sqrtf(16) =", sqrtf(16.0));
+    io:println("has cbrt:", libm.has("cbrt"), "has no_such_function:", libm.has("no_such_function"));
+
+    // A C struct { int32_t id; double score; } built by hand: the double is
+    // aligned to 8 bytes, so it starts at offset 8.
+    const point = ffi:alloc(16);
+    ffi:write(point, "i32", 7);
+    ffi:write(point, "f64", 0.5f64, 8);
+    io:println("struct:", ffi:read(point, "i32"), ffi:read(point, "f64", 8));
+    ffi:free(point);
+
+    libm.close();
+}

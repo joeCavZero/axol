@@ -1,0 +1,20 @@
+import("io") as io;
+import("net") as net;
+import("strings") as strings;
+
+func main() {
+    const a = net:bind("127.0.0.1:0");
+    const b = net:bind("127.0.0.1:0");
+
+    io:println("nothing yet:", b.try_recv(1024));
+
+    const sent = a.send_to("ping", b.local_addr());
+    io:println("sent", sent, "bytes");
+
+    const packet = b.recv(1024);
+    io:println("received:", strings:from_bytes(packet.data), "from a:", packet.addr == a.local_addr());
+    io:println("is a net:Packet:", packet is net:Packet);
+
+    a.close();
+    b.close();
+}

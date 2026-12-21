@@ -5,7 +5,7 @@ mod common;
 
 use std::time::{Duration, Instant};
 
-use axol::execute::{AxolRunMode, execute_file_with_env};
+use axol::execute::{AxolRunMode, AxolRunOptions, execute_file_with_env};
 use fire::prelude::*;
 
 use common::*;
@@ -304,7 +304,12 @@ fn many_threads_finish_with_the_garbage_collector_running() {
     let mut fire = FireEnv::new();
     fire.set_garbage_collector_interval(Duration::from_millis(1));
 
-    let result = execute_file_with_env(fire, &file.to_string_lossy(), AxolRunMode::Program);
+    let result = execute_file_with_env(
+        fire,
+        &file.to_string_lossy(),
+        AxolRunMode::Program,
+        &AxolRunOptions::default(),
+    );
 
     assert!(result.is_ok(), "{}", result.unwrap_err());
 }
