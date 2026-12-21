@@ -408,7 +408,7 @@ fn format_map(
     Ok(())
 }
 
-/// The result of the object's `__str` method when it has one, otherwise
+/// The result of the object's `__string` method when it has one, otherwise
 /// `object {x = 1, y = 2}` without its methods.
 fn format_object(
     ctx: &mut FireNativeFunctionCallContext,
@@ -491,17 +491,17 @@ fn is_callable(ctx: &FireNativeFunctionCallContext, cell: &FireCell) -> bool {
     }
 }
 
-/// Calls the object's `__str` field when it is a function. A method gets the
-/// object as its first argument (`p.__str()` is `p.__str(p)`), so `__str` is
-/// declared as `func __str(self) { ... }`.
+/// Calls the object's `__string` field when it is a function. A method gets the
+/// object as its first argument (`p.__string()` is `p.__string(p)`), so `__string` is
+/// declared as `func __string(self) { ... }`.
 fn try_object_str(
     ctx: &mut FireNativeFunctionCallContext,
     object_ptr: FireHeapPtr,
     object: &FireObject,
 ) -> Result<Option<String>, FireError> {
-    let str_name = ctx.env_mut().ensure_pooled_name_ptr("__str".to_string());
+    let string_name = ctx.env_mut().ensure_pooled_name_ptr("__string".to_string());
 
-    let str_method = match object.fields.get(&str_name) {
+    let str_method = match object.fields.get(&string_name) {
         Some(method) => method.clone(),
         None => return Ok(None),
     };
@@ -534,7 +534,7 @@ fn try_object_str(
         Ok(text) => Ok(Some(text)),
 
         Err(_) => Err(FireError::CannotCallValue(
-            "__str must return a string".to_string(),
+            "__string must return a string".to_string(),
         )),
     }
 }

@@ -10,7 +10,7 @@ type Vec2 {
     var y: int;
 
     // Methods get the object as their first argument.
-    func __str(self) {
+    func __string(self) {
         return "Vec2(" .. (self.x as string) .. ", " .. (self.y as string) .. ")";
     }
 }
@@ -24,7 +24,7 @@ func main() {
     io:println("vec:", [1, 2, "three"]);
     io:println("map:", {"a" = 1, 2 = [3]});
     io:println("object:", Point:{x = 1, y = 2});
-    io:println("object with __str:", Vec2:{x = 3, y = 4});
+    io:println("object with __string:", Vec2:{x = 3, y = 4});
 
     io:print("no newline, ");
     io:println("then a newline");

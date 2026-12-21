@@ -248,7 +248,7 @@ type Point {
 type Named {
     var name: string;
 
-    func __str(self) {
+    func __string(self) {
         return "Named(" .. self.name .. ")";
     }
 }
@@ -463,14 +463,13 @@ func main() {
         "counter.fire",
         r#"import("io") as io;
 
-// Declarations are initialized in order: `load` must come before its use.
+var count = 0;
+var loaded = load();
+
 func load() {
     io:println("counter loaded");
     return true;
 }
-
-var count = 0;
-var loaded = load();
 
 func bump() { count += 1; }
 func get() { return count; }

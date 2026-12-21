@@ -294,6 +294,8 @@ fn error_message(error: &FireError, ctx: FireErrorFormatContext<'_>) -> String {
         FireError::NoImplicitConversion(message) => format!("no implicit conversion: {message}"),
         FireError::UnsupportedOperation(message) => format!("unsupported operation: {message}"),
         FireError::NumericOverflow(message) => message.clone(),
+        // Already a full sentence naming the global.
+        FireError::UsedBeforeInitialized(message) => message.clone(),
         FireError::ArithmeticOverflow => "arithmetic overflow".to_string(),
         FireError::ArithmeticUnderflow => "arithmetic underflow".to_string(),
         FireError::NegativeUnsignedResult => {
