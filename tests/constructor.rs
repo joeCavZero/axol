@@ -163,7 +163,7 @@ fn try_and_errors_inside_new() {
     let output = run_file(&file);
 
     assert_failure(&output);
-    assert_stderr_contains(&output, "broken.fire, line 5");
+    assert_stderr_contains(&output, "broken.fire:5:");
     assert_stderr_contains(&output, "division by zero");
 }
 

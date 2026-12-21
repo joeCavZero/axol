@@ -1,6 +1,7 @@
 use std::env;
 use std::path::PathBuf;
 
+use crate::debug::error::{format_message, stderr_wants_color};
 use crate::execute::*;
 use crate::project::{create_project, find_project};
 
@@ -43,6 +44,8 @@ impl AxolCLI {
     /// Runs the command and returns the process exit code: `0` on success,
     /// `1` on error.
     pub fn run(&self) -> i32 {
+        colored::control::set_override(stderr_wants_color());
+
         match self {
             Self::Run { file, args } => {
                 let options = AxolRunOptions { args: args.clone() };
@@ -51,7 +54,7 @@ impl AxolCLI {
                     Ok(target) => target,
 
                     Err(e) => {
-                        eprintln!("axol run: {e}");
+                        eprintln!("{}", format_message(&e));
                         return 1;
                     }
                 };
@@ -71,7 +74,10 @@ impl AxolCLI {
                     Some(name) => name,
 
                     None => {
-                        eprintln!("axol new: missing project name (usage: axol new <name>)");
+                        eprintln!(
+                            "{}",
+                            format_message("missing project name (usage: axol new <name>)")
+                        );
                         return 1;
                     }
                 };
@@ -80,7 +86,10 @@ impl AxolCLI {
                     Ok(cwd) => cwd,
 
                     Err(e) => {
-                        eprintln!("axol new: cannot read the current folder: {e}");
+                        eprintln!(
+                            "{}",
+                            format_message(&format!("cannot read the current folder: {e}"))
+                        );
                         return 1;
                     }
                 };
@@ -94,7 +103,7 @@ impl AxolCLI {
                     }
 
                     Err(e) => {
-                        eprintln!("axol new: {e}");
+                        eprintln!("{}", format_message(&e));
                         1
                     }
                 }

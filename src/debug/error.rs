@@ -1,11 +1,42 @@
-use std::{cell::RefCell, collections::HashMap, path::Path, rc::Rc};
+//! Renders Fire errors like rustc does:
+//!
+//! ```text
+//! error: attribute not found: 'missing'
+//!  --> src/broken.fire:5:13
+//!   |
+//! 5 |     return p.missing;
+//!   |             ^
+//!   |
+//!   = stack trace:
+//!       in fail at src/broken.fire:5:13
+//!       in main at src/mod.fire:2:22
+//! ```
+//!
+//! Compile errors come from Fire's diagnostics (message, detail, position);
+//! runtime errors are unwrapped down to their cause. Paths are relative to
+//! the project root, or to the current folder for a single file. The stack
+//! trace is shown only when there is more than one frame.
+
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    io::IsTerminal,
+    path::{Path, PathBuf},
+    rc::Rc,
+};
 
 use colored::Colorize;
 use fire::prelude::*;
 
+use crate::debug::source::FireSourceFile;
+
+/// The files behind Fire's source ids, and the folder their paths are shown
+/// relative to.
 #[derive(Clone, Default)]
 pub struct FireErrorSources {
-    sources: Rc<RefCell<HashMap<usize, String>>>,
+    paths: Rc<RefCell<HashMap<usize, PathBuf>>>,
+    files: Rc<RefCell<HashMap<usize, Option<Rc<FireSourceFile>>>>>,
+    base: Rc<RefCell<Option<PathBuf>>>,
 }
 
 impl FireErrorSources {
@@ -13,259 +44,484 @@ impl FireErrorSources {
         Self::default()
     }
 
+    /// Shows paths relative to `base` (the project root, or the current
+    /// folder) when they are inside it.
+    pub fn set_base(&self, base: &Path) {
+        *self.base.borrow_mut() = Some(base.to_path_buf());
+    }
+
     pub fn insert_path(&self, id: usize, path: &Path) {
-        self.sources
-            .borrow_mut()
-            .insert(id, path.to_string_lossy().into_owned());
+        self.paths.borrow_mut().insert(id, path.to_path_buf());
+        self.files.borrow_mut().remove(&id);
     }
 
     pub fn get_or_insert_path(&self, path: &Path) -> usize {
-        let path = path.to_string_lossy().into_owned();
-
         {
-            let sources = self.sources.borrow();
+            let paths = self.paths.borrow();
 
-            if let Some((id, _)) = sources.iter().find(|(_, source)| **source == path) {
+            if let Some((id, _)) = paths.iter().find(|(_, known)| known.as_path() == path) {
                 return *id;
             }
         }
 
-        let mut sources = self.sources.borrow_mut();
-        let id = sources.keys().max().map(|id| id + 1).unwrap_or(0);
+        let id = {
+            let paths = self.paths.borrow();
+            paths.keys().max().map(|id| id + 1).unwrap_or(0)
+        };
 
-        sources.insert(id, path);
+        self.insert_path(id, path);
 
         id
     }
 
-    fn get(&self, id: usize) -> Option<String> {
-        self.sources.borrow().get(&id).cloned()
+    /// The path of a source as shown to the user.
+    pub fn display_path(&self, id: usize) -> String {
+        let path = match self.paths.borrow().get(&id) {
+            Some(path) => path.clone(),
+            None => return format!("<source #{id}>"),
+        };
+
+        let relative = match self.base.borrow().as_ref() {
+            Some(base) => match path.strip_prefix(base) {
+                Ok(relative) => relative.to_path_buf(),
+                Err(_) => path.clone(),
+            },
+            None => path.clone(),
+        };
+
+        relative.to_string_lossy().into_owned()
+    }
+
+    /// The source of `id`, read once.
+    fn file(&self, id: usize) -> Option<Rc<FireSourceFile>> {
+        if let Some(file) = self.files.borrow().get(&id) {
+            return file.clone();
+        }
+
+        let file = match self.paths.borrow().get(&id) {
+            Some(path) => match std::fs::read_to_string(path) {
+                Ok(text) => Some(Rc::new(FireSourceFile::new(&text))),
+                Err(_) => None,
+            },
+            None => None,
+        };
+
+        self.files.borrow_mut().insert(id, file.clone());
+
+        file
     }
 }
 
-#[derive(Clone, Copy, Default)]
-struct FireErrorFormatContext<'a> {
-    sources: Option<&'a FireErrorSources>,
-    env: Option<&'a FireEnv>,
+/// Whether errors written to stderr should be colored: never with
+/// `NO_COLOR`, always with `CLICOLOR_FORCE`, else only on a terminal.
+pub fn stderr_wants_color() -> bool {
+    let set = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+
+    if set("NO_COLOR") {
+        return false;
+    }
+
+    if std::env::var_os("CLICOLOR_FORCE").is_some_and(|value| value != "0") {
+        return true;
+    }
+
+    std::io::stderr().is_terminal()
 }
 
-pub fn format_fire_error(error: FireError) -> String {
-    format_fire_error_impl(error, FireErrorFormatContext::default())
+/// An error that is not a Fire error (a missing file, a bad manifest...),
+/// with the same `error:` header.
+pub fn format_message(message: &str) -> String {
+    header(message)
 }
 
-pub fn format_fire_error_with_sources(error: FireError, sources: &FireErrorSources) -> String {
-    format_fire_error_impl(
-        error,
-        FireErrorFormatContext {
-            sources: Some(sources),
-            env: None,
-        },
-    )
-}
-
+/// Renders a Fire error: each independent error in turn, separated by a
+/// blank line, then `N errors` when there are several.
 pub fn format_fire_error_with_env(
     error: FireError,
     sources: &FireErrorSources,
     env: &FireEnv,
 ) -> String {
-    format_fire_error_impl(
-        error,
-        FireErrorFormatContext {
-            sources: Some(sources),
-            env: Some(env),
-        },
-    )
+    let mut reports = Vec::new();
+    collect(&error, &mut Vec::new(), env, &mut reports);
+
+    let mut unique: Vec<Report> = Vec::new();
+
+    for report in reports {
+        if !unique.iter().any(|seen| seen.same_as(&report)) {
+            unique.push(report);
+        }
+    }
+
+    let mut blocks: Vec<String> = unique
+        .iter()
+        .map(|report| render(report, sources))
+        .collect();
+
+    if blocks.len() > 1 {
+        blocks.push(format!("{} errors", blocks.len()).bold().to_string());
+    }
+
+    blocks.join("\n\n")
 }
 
-fn format_fire_error_impl(error: FireError, ctx: FireErrorFormatContext<'_>) -> String {
-    let mut output = String::new();
-
-    output.push_str(&format!(
-        "{} {}\n",
-        "[error]".red().bold(),
-        error_title(&error, ctx).bold()
-    ));
-
-    render_error(&error, &mut output, 0, ctx);
-
-    output.trim_end().to_string()
+/// One error to show.
+struct Report {
+    message: String,
+    /// Shown next to the `^`.
+    detail: Option<String>,
+    position: Option<FirePosition>,
+    /// Where each active call was, innermost first; the first is `position`.
+    frames: Vec<FirePosition>,
+    /// A compile error in an imported module: `frames` are the imports that
+    /// loaded it, not calls.
+    compile: bool,
 }
 
-fn render_error(
-    error: &FireError,
-    output: &mut String,
-    indent: usize,
-    ctx: FireErrorFormatContext<'_>,
-) {
+impl Report {
+    fn new(
+        message: String,
+        detail: Option<String>,
+        position: Option<FirePosition>,
+        chain: &[FirePosition],
+    ) -> Self {
+        let mut frames: Vec<FirePosition> = Vec::new();
+
+        let positions = position.iter().chain(chain.iter().rev());
+
+        for position in positions {
+            // Native frames without a call position come as line 0.
+            if position.line == 0 {
+                continue;
+            }
+
+            if frames.last().is_some_and(|last| last.equals(position)) {
+                continue;
+            }
+
+            frames.push(position.clone());
+        }
+
+        let position = match position {
+            Some(position) => Some(position),
+            None => frames.first().cloned(),
+        };
+
+        let detail = detail.filter(|detail| *detail != message && !detail.is_empty());
+
+        Self {
+            message,
+            detail,
+            position,
+            frames,
+            compile: false,
+        }
+    }
+
+    fn same_as(&self, other: &Self) -> bool {
+        let same_position = match (&self.position, &other.position) {
+            (Some(left), Some(right)) => left.equals(right),
+            (None, None) => true,
+            _ => false,
+        };
+
+        self.message == other.message && self.detail == other.detail && same_position
+    }
+}
+
+/// Walks `error` down to its causes. `chain` holds the positions of the
+/// calls around the current error, outermost first.
+fn collect(error: &FireError, chain: &mut Vec<FirePosition>, env: &FireEnv, out: &mut Vec<Report>) {
     match error {
-        FireError::Stack(errors) => {
-            push_line(output, indent, "trace:");
+        FireError::Diagnostic(diagnostic) => out.push(diagnostic_report(diagnostic, chain)),
 
-            for (index, error) in errors.iter().enumerate() {
-                push_line(
-                    output,
-                    indent + 1,
-                    &format!("{}. {}", index + 1, error_title(error, ctx)),
-                );
-                render_error_details(error, output, indent + 2, ctx);
+        FireError::Diagnostics(diagnostics) => {
+            for diagnostic in diagnostics {
+                out.push(diagnostic_report(diagnostic, chain));
             }
         }
 
         FireError::PositionedError { error, position } => {
-            push_line(
-                output,
-                indent,
-                &format!("at {}", format_position(position, ctx)),
-            );
-            render_error(error, output, indent, ctx);
-        }
-
-        FireError::Raised(error) => {
-            push_line(output, indent, "raised error:");
-            render_error(error, output, indent + 1, ctx);
-        }
-
-        _ => render_error_details(error, output, indent, ctx),
-    }
-}
-
-fn render_error_details(
-    error: &FireError,
-    output: &mut String,
-    indent: usize,
-    ctx: FireErrorFormatContext<'_>,
-) {
-    match error {
-        FireError::Stack(_) | FireError::PositionedError { .. } | FireError::Raised(_) => {
-            render_error(error, output, indent, ctx);
-        }
-
-        FireError::Position(position) => {
-            push_line(
-                output,
-                indent,
-                &format!("at {}", format_position(position, ctx)),
-            );
+            chain.push(position.clone());
+            collect(error, chain, env, out);
+            chain.pop();
         }
 
         FireError::PositionedMessage { message, position } => {
-            push_line(output, indent, message);
-            push_line(
-                output,
-                indent,
-                &format!("at {}", format_position(position, ctx)),
-            );
+            out.push(Report::new(
+                message.clone(),
+                None,
+                Some(position.clone()),
+                chain,
+            ));
         }
 
+        // The first error is the cause; the runtime adds context after it
+        // while unwinding ("native function call failed", the instruction),
+        // which would only repeat it.
+        FireError::Stack(errors) => {
+            let depth = chain.len();
+
+            for error in errors {
+                match error {
+                    FireError::Position(position) => chain.push(position.clone()),
+
+                    _ => {
+                        let before = out.len();
+                        collect(error, chain, env, out);
+
+                        if out.len() > before {
+                            break;
+                        }
+                    }
+                }
+            }
+
+            chain.truncate(depth);
+        }
+
+        FireError::Position(position) => {
+            out.push(Report::new(
+                "error".to_string(),
+                None,
+                Some(position.clone()),
+                chain,
+            ));
+        }
+
+        other => out.push(Report::new(
+            error_message(other, env),
+            error_detail(other),
+            None,
+            chain,
+        )),
+    }
+}
+
+fn diagnostic_report(diagnostic: &FireDiagnostic, chain: &[FirePosition]) -> Report {
+    let mut report = Report::new(
+        diagnostic.message.clone(),
+        diagnostic.detail.clone(),
+        diagnostic.position.clone(),
+        chain,
+    );
+
+    // The diagnostic's own position is not a call.
+    if diagnostic.position.is_some() && !report.frames.is_empty() {
+        report.frames.remove(0);
+    }
+
+    report.compile = true;
+    report
+}
+
+fn header(message: &str) -> String {
+    format!("{}{}", "error".red().bold(), format!(": {message}").bold())
+}
+
+fn render(report: &Report, sources: &FireErrorSources) -> String {
+    let mut lines = vec![header(&report.message)];
+
+    let position = match &report.position {
+        Some(position) => position,
+
+        None => {
+            if let Some(detail) = &report.detail {
+                lines.push(format!("  {} {detail}", "=".blue().bold()));
+            }
+
+            return lines.join("\n");
+        }
+    };
+
+    let file = sources.file(position.id);
+    let code = file.as_ref().and_then(|file| file.line(position.line));
+
+    let width = position.line.to_string().len();
+    let gutter = " ".repeat(width);
+    let bar = "|".blue().bold();
+
+    lines.push(format!(
+        "{gutter}{} {}",
+        "-->".blue().bold(),
+        location(position, sources)
+    ));
+
+    match (code, &file) {
+        (Some(code), Some(file)) => {
+            let column = match position.column {
+                Some(column) => column,
+                None => file.first_column(position.line),
+            };
+
+            // Keeps tabs before the column, so the `^` lines up.
+            let padding: String = code
+                .chars()
+                .take(column.saturating_sub(1))
+                .map(|ch| if ch == '\t' { '\t' } else { ' ' })
+                .collect();
+
+            let marker = match &report.detail {
+                Some(detail) => format!("^ {detail}"),
+                None => "^".to_string(),
+            };
+
+            lines.push(format!("{gutter} {bar}"));
+            lines.push(format!(
+                "{} {bar} {}",
+                position.line.to_string().blue().bold(),
+                code.trim_end()
+            ));
+            lines.push(format!("{gutter} {bar} {padding}{}", marker.red().bold()));
+        }
+
+        _ => {
+            if let Some(detail) = &report.detail {
+                lines.push(format!("{gutter} {} {detail}", "=".blue().bold()));
+            }
+        }
+    }
+
+    if report.compile {
+        if !report.frames.is_empty() {
+            lines.push(format!("{gutter} {bar}"));
+        }
+
+        for frame in &report.frames {
+            lines.push(format!(
+                "{gutter} {} imported from {}",
+                "= note:".blue().bold(),
+                location(frame, sources)
+            ));
+        }
+    } else if report.frames.len() > 1 {
+        lines.push(format!("{gutter} {bar}"));
+        lines.push(format!("{gutter} {} stack trace:", "=".blue().bold()));
+
+        for frame in &report.frames {
+            let function = match sources.file(frame.id) {
+                Some(file) => {
+                    let column = match frame.column {
+                        Some(column) => column,
+                        None => file.first_column(frame.line),
+                    };
+
+                    file.function_at(frame.line, column)
+                        .unwrap_or("<top level>")
+                        .to_string()
+                }
+
+                None => "<top level>".to_string(),
+            };
+
+            lines.push(format!(
+                "{gutter}     in {function} at {}",
+                location(frame, sources)
+            ));
+        }
+    }
+
+    lines.join("\n")
+}
+
+/// `path:line:column`, or `path:line` without a column.
+fn location(position: &FirePosition, sources: &FireErrorSources) -> String {
+    let path = sources.display_path(position.id);
+
+    match position.column {
+        Some(column) => format!("{path}:{}:{column}", position.line),
+        None => format!("{path}:{}", position.line),
+    }
+}
+
+/// What is shown next to the `^`: the values involved, when the error has
+/// them.
+fn error_detail(error: &FireError) -> Option<String> {
+    match error {
         FireError::TypeMismatch { expected, found } => {
-            push_line(output, indent, &format!("expected: {expected}"));
-            push_line(output, indent, &format!("found: {found}"));
+            Some(format!("expected {expected}, found {found}"))
         }
 
-        FireError::InvalidConversion { from, to } => {
-            push_line(output, indent, &format!("from: {}", compact_debug(from)));
-            push_line(output, indent, &format!("to: {}", compact_debug(to)));
-        }
+        FireError::InvalidConversion { from, to } => Some(format!("from {from:?} to {to:?}")),
 
         FireError::InvalidUnaryOperation { operator, operand } => {
-            push_line(output, indent, &format!("operator: {operator}"));
-            push_line(output, indent, &format!("operand: {operand}"));
+            Some(format!("'{operator}' on {operand}"))
         }
 
         FireError::InvalidBinaryOperationCell {
             operator,
             left,
             right,
-        } => {
-            push_line(output, indent, &format!("operator: {operator}"));
-            push_line(output, indent, &format!("left: {}", compact_debug(left)));
-            push_line(output, indent, &format!("right: {}", compact_debug(right)));
-        }
+        } => Some(format!("{left:?} {operator} {right:?}")),
 
         FireError::InvalidBinaryOperationValue {
             operator,
             left,
             right,
-        } => {
-            push_line(output, indent, &format!("operator: {operator}"));
-            push_line(output, indent, &format!("left: {}", compact_debug(left)));
-            push_line(output, indent, &format!("right: {}", compact_debug(right)));
-        }
+        } => Some(format!("{left:?} {operator} {right:?}")),
 
-        FireError::IndexOutOfBounds { index, len } => {
-            push_line(output, indent, &format!("index: {index}"));
-            push_line(output, indent, &format!("length: {len}"));
-        }
+        FireError::IndexOutOfBounds { index, len } => Some(format!("index {index}, length {len}")),
 
         FireError::WrongArgumentCount { expected, found }
         | FireError::TooManyArguments { expected, found } => {
-            push_line(output, indent, &format!("expected: {expected}"));
-            push_line(output, indent, &format!("found: {found}"));
+            Some(format!("expected {expected}, found {found}"))
         }
 
         FireError::ProgramCounterOutOfBounds { pc, len } => {
-            push_line(output, indent, &format!("program counter: {pc}"));
-            push_line(output, indent, &format!("instruction count: {len}"));
+            Some(format!("program counter {pc}, {len} instructions"))
         }
 
         FireError::ExpectedToken { expected, found } => {
-            push_line(output, indent, &format!("expected: {expected}"));
-            push_line(output, indent, &format!("found: {found}"));
+            Some(format!("expected {expected}, found {found}"))
         }
 
-        FireError::UserError(values) => {
-            if values.is_empty() {
-                push_line(output, indent, "user error without values");
-            } else {
-                push_line(output, indent, "values:");
-                for value in values {
-                    push_line(output, indent + 1, &compact_debug(value));
-                }
-            }
-        }
+        FireError::UserError(values) if !values.is_empty() => Some(
+            values
+                .iter()
+                .map(|value| format!("{value:?}"))
+                .collect::<Vec<_>>()
+                .join(", "),
+        ),
 
-        _ => {
-            push_line(output, indent, &error_message(error, ctx));
-        }
+        FireError::Raised(error) => error_detail(error),
+
+        _ => None,
     }
 }
 
-fn error_title(error: &FireError, ctx: FireErrorFormatContext<'_>) -> String {
+fn error_message(error: &FireError, env: &FireEnv) -> String {
     match error {
-        FireError::Stack(_) => "multiple errors".to_string(),
-        FireError::Position(_) => "source position".to_string(),
+        FireError::Diagnostic(diagnostic) => diagnostic.text(),
+        FireError::Diagnostics(diagnostics) => diagnostics
+            .iter()
+            .map(FireDiagnostic::text)
+            .collect::<Vec<_>>()
+            .join("; "),
+        FireError::Stack(errors) => match errors.first() {
+            Some(error) => error_message(error, env),
+            None => "unknown error".to_string(),
+        },
+        FireError::Position(_) => "error".to_string(),
         FireError::PositionedMessage { message, .. } => message.clone(),
-        FireError::PositionedError { error, .. } => error_title(error, ctx),
-        FireError::Raised(error) => format!("raised {}", error_title(error, ctx)),
-        _ => error_message(error, ctx),
-    }
-}
-
-fn error_message(error: &FireError, ctx: FireErrorFormatContext<'_>) -> String {
-    match error {
-        FireError::Stack(errors) => format!("{} errors were reported", errors.len()),
-        FireError::Position(position) => format!("position {}", format_position(position, ctx)),
-        FireError::PositionedMessage { message, .. } => message.clone(),
-        FireError::PositionedError { error, .. } => error_message(error, ctx),
+        FireError::PositionedError { error, .. } => error_message(error, env),
         FireError::InternalError(message) => format!("internal error: {message}"),
         FireError::NotImplemented(message) => format!("not implemented: {message}"),
         FireError::InvalidState(message) => format!("invalid state: {message}"),
-        FireError::NameNotFound(name) => format!("name not found: {}", format_name(*name, ctx)),
+        FireError::NameNotFound(name) => format!("name not found: {}", name_of(*name, env)),
         FireError::NameAlreadyDefined(name) => {
-            format!("name already defined: {}", format_name(*name, ctx))
+            format!("name already defined: {}", name_of(*name, env))
         }
         FireError::LocalNotFound(index) => format!("local not found: #{index}"),
-        FireError::GlobalNotFound(name) => format!("global not found: {}", format_name(*name, ctx)),
+        FireError::GlobalNotFound(name) => format!("global not found: {}", name_of(*name, env)),
         FireError::AttributeNotFound(name) => {
-            format!("attribute not found: {}", format_name(*name, ctx))
+            format!("attribute not found: {}", name_of(*name, env))
         }
         FireError::AttributeAlreadyDefined(name) => {
-            format!("attribute already defined: {}", format_name(*name, ctx))
+            format!("attribute already defined: {}", name_of(*name, env))
         }
-        FireError::HeapValueNotFound(ptr) => format!("heap value not found: {}", format_ptr(*ptr)),
-        FireError::InvalidReference(ptr) => format!("invalid reference: {}", format_ptr(*ptr)),
+        FireError::HeapValueNotFound(ptr) => format!("heap value not found: #{}", ptr.0),
+        FireError::InvalidReference(ptr) => format!("invalid reference: #{}", ptr.0),
         FireError::ExpectedReference => "expected a reference".to_string(),
-        FireError::DanglingReference(ptr) => format!("dangling reference: {}", format_ptr(*ptr)),
+        FireError::DanglingReference(ptr) => format!("dangling reference: #{}", ptr.0),
         FireError::CannotAssignImmutable => "cannot assign to immutable value".to_string(),
         FireError::CannotMutateImmutable => "cannot mutate immutable value".to_string(),
         FireError::CannotReadUninitialized => "cannot read uninitialized value".to_string(),
@@ -288,23 +544,20 @@ fn error_message(error: &FireError, ctx: FireErrorFormatContext<'_>) -> String {
         FireError::InvalidUnaryOperation { .. } => "invalid unary operation".to_string(),
         FireError::InvalidBinaryOperationCell { .. }
         | FireError::InvalidBinaryOperationValue { .. } => "invalid binary operation".to_string(),
-        // These two messages already start with "division by zero" /
-        // "arithmetic overflow".
-        FireError::DivisionByZero(message) => message.clone(),
+        // These messages are already full sentences ("division by zero:
+        // ...", "arithmetic overflow: ...", the global's name).
+        FireError::DivisionByZero(message)
+        | FireError::NumericOverflow(message)
+        | FireError::UsedBeforeInitialized(message) => message.clone(),
         FireError::NoImplicitConversion(message) => format!("no implicit conversion: {message}"),
         FireError::UnsupportedOperation(message) => format!("unsupported operation: {message}"),
-        FireError::NumericOverflow(message) => message.clone(),
-        // Already a full sentence naming the global.
-        FireError::UsedBeforeInitialized(message) => message.clone(),
         FireError::ArithmeticOverflow => "arithmetic overflow".to_string(),
         FireError::ArithmeticUnderflow => "arithmetic underflow".to_string(),
         FireError::NegativeUnsignedResult => {
             "unsigned operation produced a negative result".to_string()
         }
         FireError::IndexOutOfBounds { .. } => "index out of bounds".to_string(),
-        FireError::InvalidIndexTypeValue(value) => {
-            format!("invalid index type: {}", compact_debug(value))
-        }
+        FireError::InvalidIndexTypeValue(value) => format!("invalid index type: {value:?}"),
         FireError::CannotIndexValue(value) => format!("cannot index value: {value}"),
         FireError::CannotSetIndex(value) => format!("cannot set index on value: {value}"),
         FireError::KeyNotFound(key) => format!("key not found: {key}"),
@@ -314,7 +567,8 @@ fn error_message(error: &FireError, ctx: FireErrorFormatContext<'_>) -> String {
         FireError::UnknownField(message) => format!("unknown field: {message}"),
         FireError::WrongArgumentCount { .. } => "wrong argument count".to_string(),
         FireError::TooManyArguments { .. } => "too many arguments".to_string(),
-        FireError::CannotCallValue(value) => format!("cannot call value: {value}"),
+        // Native functions (the std) fail with their own message here.
+        FireError::CannotCallValue(message) => message.clone(),
         FireError::ReturnOutsideFunction => "return outside function".to_string(),
         FireError::MissingReturnValue => "missing return value".to_string(),
         FireError::StackUnderflow => "stack underflow".to_string(),
@@ -326,79 +580,158 @@ fn error_message(error: &FireError, ctx: FireErrorFormatContext<'_>) -> String {
         FireError::ProgramCounterOutOfBounds { .. } => "program counter out of bounds".to_string(),
         FireError::InstructionExpectedConstant => "instruction expected a constant".to_string(),
         FireError::InvalidInstruction(instruction) => {
-            format!(
-                "invalid instruction: {}",
-                format_instruction(instruction, ctx)
-            )
+            format!("invalid instruction: {instruction:?}")
         }
-        FireError::ThreadNotFound(ptr) => format!("thread not found: {}", format_ptr(*ptr)),
+        FireError::ThreadNotFound(ptr) => format!("thread not found: #{}", ptr.0),
         FireError::CurrentThreadNotFound => "current thread not found".to_string(),
         FireError::SyntaxError(message) => format!("syntax error: {message}"),
-        FireError::UnexpectedToken(token) => format!("unexpected token: {}", compact_debug(token)),
+        FireError::UnexpectedToken(token) => format!("unexpected token: {token:?}"),
         FireError::ExpectedToken { .. } => "expected another token".to_string(),
         FireError::InvalidAssignmentTarget => "invalid assignment target".to_string(),
         FireError::InvalidLValue => "invalid left-hand value".to_string(),
         FireError::BreakOutsideLoop => "break outside loop".to_string(),
         FireError::ContinueOutsideLoop => "continue outside loop".to_string(),
         FireError::RaiseOutsideTry => "raise outside try".to_string(),
-        FireError::Raised(error) => format!("raised {}", error_message(error, ctx)),
-        FireError::UserError(values) => format!("user error with {} value(s)", values.len()),
+        FireError::Raised(error) => format!("raised {}", error_message(error, env)),
+        FireError::UserError(values) => match values.len() {
+            0 => "user error".to_string(),
+            _ => "user error with values".to_string(),
+        },
     }
 }
 
-fn format_position(position: &FirePosition, ctx: FireErrorFormatContext<'_>) -> String {
-    let source = ctx
-        .sources
-        .and_then(|sources| sources.get(position.id))
-        .unwrap_or_else(|| format!("source #{}", position.id));
-
-    match position.column {
-        Some(column) => format!("{source}, line {}, column {}", position.line, column),
-        None => format!("{source}, line {}", position.line),
-    }
-}
-
-fn format_ptr(ptr: FireHeapPtr) -> String {
-    format!("#{}", ptr.0)
-}
-
-fn format_name(name: FireNamePoolPtr, ctx: FireErrorFormatContext<'_>) -> String {
-    match ctx.env.and_then(|env| env.get_pooled_name(name)) {
+fn name_of(name: FireNamePoolPtr, env: &FireEnv) -> String {
+    match env.get_pooled_name(name) {
         Some(name) => format!("'{name}'"),
         None => format!("#{}", name.0),
     }
 }
 
-fn format_instruction(instruction: &FireInstruction, ctx: FireErrorFormatContext<'_>) -> String {
-    match instruction {
-        FireInstruction::PushString(name) => {
-            format!("PushString({})", format_name(*name, ctx))
-        }
-        FireInstruction::GetAttribute(name) => {
-            format!("GetAttribute({})", format_name(*name, ctx))
-        }
-        FireInstruction::SetAttribute(name) => {
-            format!("SetAttribute({})", format_name(*name, ctx))
-        }
-        FireInstruction::GetMember(name) => {
-            format!("GetMember({})", format_name(*name, ctx))
-        }
-        FireInstruction::SetMember(name) => {
-            format!("SetMember({})", format_name(*name, ctx))
-        }
-        FireInstruction::InitField(name) => {
-            format!("InitField({})", format_name(*name, ctx))
-        }
-        _ => compact_debug(instruction),
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A source file on disk, registered as id 0 with paths relative to its
+    /// folder.
+    fn sources(name: &str, text: &str) -> FireErrorSources {
+        let dir = std::env::temp_dir().join(format!("axol-error-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.fire"), text).unwrap();
+
+        let sources = FireErrorSources::new();
+        sources.insert_path(0, &dir.join("a.fire"));
+        sources.set_base(&dir);
+        sources
     }
-}
 
-fn compact_debug(value: &impl std::fmt::Debug) -> String {
-    format!("{value:?}")
-}
+    fn render_plain(error: FireError, sources: &FireErrorSources) -> String {
+        colored::control::set_override(false);
+        format_fire_error_with_env(error, sources, &FireEnv::new())
+    }
 
-fn push_line(output: &mut String, indent: usize, line: &str) {
-    output.push_str(&"  ".repeat(indent));
-    output.push_str(line);
-    output.push('\n');
+    fn at(line: usize, column: usize) -> FirePosition {
+        FirePosition::new(0, line, Some(column))
+    }
+
+    fn diagnostic(
+        message: &str,
+        detail: Option<&str>,
+        line: usize,
+        column: usize,
+    ) -> FireDiagnostic {
+        FireDiagnostic::new(
+            FireDiagnosticKind::Syntax,
+            message,
+            detail.map(String::from),
+            Some(at(line, column)),
+        )
+    }
+
+    #[test]
+    fn one_diagnostic() {
+        let sources = sources("one", "func main() {\n    var x = 1\n}\n");
+        let error = FireError::Diagnostic(diagnostic(
+            "missing ';' after variable declaration",
+            Some("expected ';', found '}'"),
+            2,
+            13,
+        ));
+
+        assert_eq!(
+            render_plain(error, &sources),
+            "error: missing ';' after variable declaration\n --> a.fire:2:13\n  |\n2 |     var x = 1\n  |             ^ expected ';', found '}'"
+        );
+    }
+
+    #[test]
+    fn several_diagnostics_end_with_a_count() {
+        let sources = sources("several", "a = 1;\nb = 2;\n");
+        let first = diagnostic("cannot assign to 'a'", None, 1, 1);
+        let second = diagnostic("cannot assign to 'b'", None, 2, 1);
+        let error = FireError::Diagnostics(vec![first.clone(), second, first]);
+
+        assert_eq!(
+            render_plain(error, &sources),
+            "error: cannot assign to 'a'\n --> a.fire:1:1\n  |\n1 | a = 1;\n  | ^\n\n\
+             error: cannot assign to 'b'\n --> a.fire:2:1\n  |\n2 | b = 2;\n  | ^\n\n\
+             2 errors"
+        );
+    }
+
+    #[test]
+    fn runtime_errors_keep_only_their_cause() {
+        let sources = sources("runtime", "func main() {\n    f(1 / 0);\n}\n");
+        let error = FireError::new_positioned_error(
+            FireError::DivisionByZero("division by zero: 1 / 0".to_string())
+                .push(FireError::CannotCallValue(
+                    "native function call failed".to_string(),
+                ))
+                .push(FireError::ExpectedFunction),
+            at(2, 7),
+        );
+
+        let output = render_plain(error, &sources);
+
+        assert_eq!(
+            output,
+            "error: division by zero: 1 / 0\n --> a.fire:2:7\n  |\n2 |     f(1 / 0);\n  |       ^"
+        );
+        assert!(!output.contains("multiple errors") && !output.contains("1."));
+    }
+
+    #[test]
+    fn nested_calls_show_a_short_stack_trace() {
+        let text = "func inner() {\n    return [1][3];\n}\n\nfunc main() {\n    run(inner);\n}\n";
+        let sources = sources("trace", text);
+
+        let inner = FireError::new_positioned_error(
+            FireError::IndexOutOfBounds { index: 3, len: 1 },
+            at(2, 12),
+        );
+        let error = FireError::new_positioned_error(
+            inner.push(FireError::CannotCallValue(
+                "native function call failed".to_string(),
+            )),
+            at(6, 5),
+        );
+
+        assert_eq!(
+            render_plain(error, &sources),
+            "error: index out of bounds\n --> a.fire:2:12\n  |\n2 |     return [1][3];\n  |            ^ index 3, length 1\n  |\n  = stack trace:\n      in inner at a.fire:2:12\n      in main at a.fire:6:5"
+        );
+    }
+
+    #[test]
+    fn tabs_and_unknown_columns() {
+        let sources = sources("tabs", "func main() {\n\tboom();\n}\n");
+        let error = FireError::new_positioned_error(
+            FireError::CannotCallValue("boom failed".to_string()),
+            FirePosition::new(0, 2, None),
+        );
+
+        assert_eq!(
+            render_plain(error, &sources),
+            "error: boom failed\n --> a.fire:2\n  |\n2 | \tboom();\n  | \t^"
+        );
+    }
 }

@@ -748,32 +748,100 @@ fn error_in_imported_module_points_to_that_module() {
         ],
     );
 
-    assert!(error.contains("broken.fire, line 5"), "{error}");
+    assert!(error.contains("broken.fire:5:"), "{error}");
     assert!(error.contains("attribute not found: 'missing'"), "{error}");
 }
 
 // ---------------------------------------------------------------- errors
 
 #[test]
-fn runtime_error_points_to_file_and_line() {
+fn runtime_error_is_rendered_like_rustc() {
+    // A single file: its path is relative to the current folder.
     let dir = temp_dir("error-position");
-    let file = write_file(
+    write_file(
         &dir,
         "bad.fire",
         "type P { var y: int; }\n\nfunc main() {\n    var p = P:{y = 1};\n    return p.x;\n}\n",
     );
 
-    let output = run_file(&file);
+    let output = run_axol(&["run", "bad.fire"], &dir);
 
     assert_failure(&output);
-    assert_stderr_contains(&output, "bad.fire");
-    assert_stderr_contains(&output, "line 5");
-    assert_stderr_contains(&output, "attribute not found: 'x'");
-    assert!(
-        !stderr(&output).contains("'#") && !stderr(&output).contains(": #"),
-        "name was not resolved:\n{}",
-        stderr(&output)
+    assert_eq!(
+        stderr(&output),
+        "error: attribute not found: 'x'\n --> bad.fire:5:12\n  |\n5 |     return p.x;\n  |            ^\n"
     );
+}
+
+#[test]
+fn syntax_error_shows_the_detail_at_the_caret() {
+    let error = project_err(
+        "error-syntax",
+        &[("src/mod.fire", "func main() {\n    var x = 1\n}\n")],
+    );
+
+    assert!(error.starts_with("error: missing ';'"), "{error}");
+    assert!(error.contains(" --> src/mod.fire:2:"), "{error}");
+    assert!(error.contains("2 |     var x = 1\n"), "{error}");
+    assert!(error.contains("^ expected ';'"), "{error}");
+    assert!(!error.contains("multiple errors"), "{error}");
+}
+
+#[test]
+fn errors_across_a_native_call_show_a_stack_trace() {
+    // The thread's error comes back through t.join(), a native call.
+    let error = project_err(
+        "error-trace",
+        &[(
+            "src/mod.fire",
+            "import(\"io\") as io;\nimport(\"threads\") as threads;\n\nfunc work() {\n    return [1][5];\n}\n\nfunc main() {\n    var t = threads:spawn(work);\n    t.join();\n    io:println(t.get());\n}\n",
+        )],
+    );
+
+    assert!(error.starts_with("error: index out of bounds\n"), "{error}");
+    assert!(error.contains(" --> src/mod.fire:5:"), "{error}");
+    assert!(error.contains("^ index 5, length 1"), "{error}");
+    assert!(error.contains("= stack trace:\n"), "{error}");
+    assert!(
+        error.contains("      in work at src/mod.fire:5:"),
+        "{error}"
+    );
+    assert!(
+        error.contains("      in main at src/mod.fire:10:"),
+        "{error}"
+    );
+}
+
+#[test]
+fn compile_error_in_an_imported_module_names_the_import() {
+    let error = project_err(
+        "error-import-syntax",
+        &[
+            (
+                "src/mod.fire",
+                "import(\"./broken\") as broken;\nfunc main() {}\n",
+            ),
+            ("src/broken.fire", "func f() {\n    var a = 1\n}\n"),
+        ],
+    );
+
+    assert!(error.contains(" --> src/broken.fire:2:"), "{error}");
+    assert!(
+        error.contains("= note: imported from src/mod.fire:1:"),
+        "{error}"
+    );
+    assert!(!error.contains("stack trace"), "{error}");
+}
+
+#[test]
+fn each_message_is_printed_once() {
+    let error = run_err(
+        "error-once",
+        "import(\"io\") as io;\nimport(\"math\") as math;\nfunc main() { io:println(math:sqrt(\"x\")); }\n",
+    );
+
+    assert_eq!(error.matches("math:sqrt()").count(), 1, "{error}");
+    assert_eq!(error.matches("error:").count(), 1, "{error}");
 }
 
 // ---------------------------------------------------------------- commands

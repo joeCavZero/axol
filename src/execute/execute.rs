@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use fire::prelude::*;
 
-use crate::debug::error::{FireErrorSources, format_fire_error_with_env};
+use crate::debug::error::{FireErrorSources, format_fire_error_with_env, format_message};
 use crate::project::{AxolProject, MANIFEST, MODULE_FILE};
 use crate::standard::import::{self, AxolImportCache, AxolImportScope, cache_unit};
 use crate::standard::standard;
@@ -46,12 +46,22 @@ pub fn execute_with_env(
     let (entry_path, scope) = match target {
         AxolTarget::Project(project) => match project_entry(project) {
             Ok(found) => found,
-            Err(e) => return Err(e),
+            Err(e) => return Err(format_message(&e)),
         },
 
         AxolTarget::File(file) => match single_file_entry(file) {
             Ok(entry_path) => (entry_path, AxolImportScope::SingleFile),
-            Err(e) => return Err(e),
+            Err(e) => return Err(format_message(&e)),
+        },
+    };
+
+    // Paths in errors are relative to the project root, or to the current
+    // folder for a single file.
+    let base = match target {
+        AxolTarget::Project(project) => fs::canonicalize(&project.root).ok(),
+        AxolTarget::File(_) => match std::env::current_dir() {
+            Ok(cwd) => fs::canonicalize(cwd).ok(),
+            Err(_) => None,
         },
     };
 
@@ -60,6 +70,10 @@ pub fn execute_with_env(
     let mut core = FireUnit::library();
     let error_sources = FireErrorSources::new();
     error_sources.insert_path(0, &entry_path);
+
+    if let Some(base) = &base {
+        error_sources.set_base(base);
+    }
 
     let std_registry = match standard::setup(&mut fire, &mut core, options) {
         Ok(std_registry) => std_registry,
@@ -91,10 +105,10 @@ pub fn execute_with_env(
         Ok(source) => source,
 
         Err(e) => {
-            return Err(format!(
+            return Err(format_message(&format!(
                 "failed to read '{}': {e}",
-                entry_path.to_string_lossy()
-            ));
+                error_sources.display_path(0)
+            )));
         }
     };
 
@@ -133,10 +147,10 @@ pub fn execute_with_env(
     }
 
     if !declares_main(&fire, &unit) {
-        return Err(format!(
+        return Err(format_message(&format!(
             "'{}' must declare func main",
-            entry_path.to_string_lossy()
-        ));
+            error_sources.display_path(0)
+        )));
     }
 
     match fire.run_global_function("main", &unit, Vec::new()) {
