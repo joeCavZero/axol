@@ -1,0 +1,5 @@
+import("./greeting.fire") as greeting;
+
+func main() {
+    greeting:greet("axol");
+}

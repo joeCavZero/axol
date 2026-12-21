@@ -1,0 +1,5 @@
+import("io") as io;
+
+func main() {
+    io:println("hello from axol");
+}

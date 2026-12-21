@@ -1,0 +1,31 @@
+import("io") as io;
+
+type Point {
+    var x: int;
+    var y: int;
+}
+
+type Vec2 {
+    var x: int;
+    var y: int;
+
+    // Methods get the object as their first argument.
+    func __str(self) {
+        return "Vec2(" .. (self.x as string) .. ", " .. (self.y as string) .. ")";
+    }
+}
+
+func main() {
+    io:println("int:", 42);
+    io:println("float:", 1.5);
+    io:println("bool:", true, false);
+    io:println("nil:", nil);
+    io:println("string:", "hello");
+    io:println("vec:", [1, 2, "three"]);
+    io:println("map:", {"a" = 1, 2 = [3]});
+    io:println("object:", Point:{x = 1, y = 2});
+    io:println("object with __str:", Vec2:{x = 3, y = 4});
+
+    io:print("no newline, ");
+    io:println("then a newline");
+}
