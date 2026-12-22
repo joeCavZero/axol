@@ -17,7 +17,8 @@
 //!
 //! A module exports every top-level name of its file except those starting
 //! with `_` (`import(...) as _x` included), so `m:_name` fails like any
-//! missing member.
+//! missing member. The importer can't assign to a member (`m:x = 1`), even
+//! to a `var`: only the module's own functions change its globals.
 //!
 //! Each file is loaded once (cached while it is unchanged on disk); a cyclic
 //! import gets the module as it is while its init still runs.
@@ -298,6 +299,11 @@ fn importable(path: &Path, entry: &Path) -> Result<PathBuf, String> {
 
 /// The module value of a loaded unit: its globals, without the names that
 /// start with `_`.
+///
+/// Each importer gets its own module value, whose members refer to the
+/// library's globals: reading one gives its current value, but assigning one
+/// would only change the importer's copy. So every member is const for the
+/// importer, `var` globals included. What a member holds can still change.
 pub fn exported_module(env: &mut FireEnv, unit: &FireUnit) -> FireHeapPtr {
     let mut module = FireModule::new_empty();
 
@@ -311,12 +317,10 @@ pub fn exported_module(env: &mut FireEnv, unit: &FireUnit) -> FireHeapPtr {
             continue;
         }
 
-        let cell = match value {
-            FireBinded::Mutable(ptr) => FireBinded::Mutable(FireCell::Reference(*ptr)),
-            FireBinded::Immutable(ptr) => FireBinded::Immutable(FireCell::Reference(*ptr)),
-        };
-
-        module.members.insert(*name, cell);
+        module.members.insert(
+            *name,
+            FireBinded::Immutable(FireCell::Reference(*value.value())),
+        );
     }
 
     env.create_heap_value(FireValue::Box(FireBox::Module(module)))

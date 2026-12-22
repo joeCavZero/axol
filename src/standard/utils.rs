@@ -138,6 +138,24 @@ pub fn expect_method_args(
     }
 }
 
+/// `expect_method_args` for a method that also passes arguments on.
+pub fn expect_method_args_at_least(
+    ctx: &FireNativeFunctionCallContext,
+    name: &str,
+    min: usize,
+) -> Result<(), FireError> {
+    let got = ctx.args_len().saturating_sub(1);
+
+    if got >= min {
+        Ok(())
+    } else {
+        Err(fail(format!(
+            "{name}() expected at least {min} {}, got {got}",
+            arguments(min)
+        )))
+    }
+}
+
 /// `expect_method_args` for a range of argument counts.
 pub fn expect_method_args_range(
     ctx: &FireNativeFunctionCallContext,
@@ -767,8 +785,7 @@ pub fn new_type(
         FireBinded::Immutable(FireCell::Reference(type_ptr)),
     );
 
-    if let Some(FireValue::Box(FireBox::Type(FireType::Custom(custom)))) =
-        fire.get_heap_mut(type_ptr)
+    if let Ok(FireValue::Box(FireBox::Type(FireType::Custom(custom)))) = fire.modify_heap(type_ptr)
     {
         custom.fields = type_fields;
     }
@@ -793,8 +810,7 @@ where
         FireFunction::new_native(method),
     )));
 
-    if let Some(FireValue::Box(FireBox::Type(FireType::Custom(custom)))) =
-        fire.get_heap_mut(type_ptr)
+    if let Ok(FireValue::Box(FireBox::Type(FireType::Custom(custom)))) = fire.modify_heap(type_ptr)
     {
         custom.fields.insert(
             name_ptr,

@@ -523,7 +523,10 @@ fn error_message(error: &FireError, env: &FireEnv) -> String {
         FireError::ExpectedReference => "expected a reference".to_string(),
         FireError::DanglingReference(ptr) => format!("dangling reference: #{}", ptr.0),
         FireError::CannotAssignImmutable => "cannot assign to immutable value".to_string(),
-        FireError::CannotMutateImmutable => "cannot mutate immutable value".to_string(),
+        FireError::CannotMutateImmutable => {
+            "cannot assign to a const field or member (every member of an imported module is const)"
+                .to_string()
+        }
         FireError::CannotReadUninitialized => "cannot read uninitialized value".to_string(),
         FireError::CannotAssignUninitialized => "cannot assign uninitialized value".to_string(),
         FireError::ExpectedInitialized => "expected initialized value".to_string(),
@@ -545,8 +548,10 @@ fn error_message(error: &FireError, env: &FireEnv) -> String {
         FireError::InvalidBinaryOperationCell { .. }
         | FireError::InvalidBinaryOperationValue { .. } => "invalid binary operation".to_string(),
         // These messages are already full sentences ("division by zero:
-        // ...", "arithmetic overflow: ...", the global's name).
+        // ...", "arithmetic overflow: ...", the global's name, "cannot
+        // modify a frozen vector", "strings are immutable: ...").
         FireError::DivisionByZero(message)
+        | FireError::FrozenValue(message)
         | FireError::NumericOverflow(message)
         | FireError::UsedBeforeInitialized(message) => message.clone(),
         FireError::NoImplicitConversion(message) => format!("no implicit conversion: {message}"),

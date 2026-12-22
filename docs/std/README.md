@@ -4,12 +4,15 @@ Native modules every Axol program can import by name:
 
 ```fire
 import("io") as io;
-import("strings") as strings;
+import("math") as math;
 
 func main() {
-    io:println(strings:upper("fire"));
+    io:println(math:sqrt(2.0));
 }
 ```
+
+Vectors, strings, maps and other built-in values also have
+[methods](../methods.md), which need no import (`v.push(1)`, `s.split(",")`).
 
 Every module follows the rules below. A module's own page lists its
 functions.
@@ -21,7 +24,7 @@ functions.
 | [`io`](../../src/standard/io.rs) | standard input and output                                      |
 | [`threads`](../../src/standard/thread.rs) | green threads: `spawn`, `yield`, `sleep`                |
 | [`math`](math.md)         | float functions, `abs`/`min`/`max`/`clamp`, `gcd`/`lcm`, constants    |
-| [`strings`](strings.md)   | string functions that count characters, parsing, `from(value)`        |
+| [`strings`](strings.md)   | text from any value, `from(value)`, and from bytes                    |
 | [`random`](random.md)     | seedable pseudo-random numbers (not cryptographic)                    |
 | [`time`](time.md)         | clock, UTC dates, formatting and ISO 8601                             |
 | [`os`](os.md)             | platform, environment, current directory, program arguments           |
@@ -43,6 +46,7 @@ Each feature lives in exactly one module:
 | reading and writing the disk                              | `fs`                  |
 | sleeping                                                  | `threads:sleep(ms)`   |
 | powers                                                    | the `**` operator     |
+| working on a string, vector or map                        | its [methods](../methods.md) |
 | turning a value into text                                 | `strings:from(x)` (what `io:print` writes) |
 
 ## `nil` means absent, an error means failed
@@ -53,8 +57,8 @@ when it could not do its job:
 | `nil` (absent)                                  | error (failed)                          |
 |-------------------------------------------------|-----------------------------------------|
 | end of input (`io:read_line()`)                 | a file that cannot be opened            |
-| `strings:find` with no match                    | a refused connection                    |
-| `strings:parse_int("abc")`                      | an index out of range                   |
+| `s.find(x)` with no match                       | a refused connection                    |
+| `"abc".parse_int()`                             | an index out of range                   |
 | an environment variable that is not set         | an argument of the wrong type           |
 
 Where failing is common, a predicate lets you check first (`fs:exists`,
@@ -78,7 +82,7 @@ A method of a handle names its type: `fs:File.read_line() called on a closed fil
 Every function checks how many arguments it got:
 
 ```text
-strings:slice() expected 3 arguments, got 2
+math:hypot() expected 2 arguments, got 1
 process:run() expected 2 to 3 arguments, got 1
 ```
 

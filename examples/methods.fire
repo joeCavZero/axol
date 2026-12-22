@@ -1,0 +1,60 @@
+// Methods of built-in values: no import needed.
+import("io") as io;
+
+type Point {
+    var x: int;
+    var y: int;
+}
+
+// `const` protects the name; `freeze()` protects the value.
+const CORES = ["azul", "verde"].freeze();
+
+func double(x) {
+    return x * 2;
+}
+
+func main() {
+    io:println("== vec ==");
+    const v = [3, 1, 2];
+    v.push(5);
+    v.insert(0, 4);
+    io:println(v, "len =", v.len(), "last =", v.last());
+    v.sort();
+    io:println("sorted:", v, "sum =", v.sum(), "max =", v.max());
+    io:println("pop:", v.pop(), "remove(0):", v.remove(0), "left:", v);
+    io:println(v.contains(3), v.index_of(3), v.index_of(9));
+
+    io:println("== functions ==");
+    io:println("filter:", v.filter(func(x) { return x > 2; }));
+    // Extra arguments go on to every call.
+    io:println("filter, min 3:", v.filter(func(x, min) { return x >= min; }, 3));
+    io:println("reduce:", v.reduce(0, func(total, x) { return total + x; }));
+    io:println("transform:", v.transform(double));
+    io:println("some:", v.some(func(x) { return x > 3; }));
+
+    const words = ["pear", "fig", "banana"];
+    words.sort_by(func(a, b) { return a.len() < b.len(); });
+    io:println("by length:", words.join(", "));
+
+    io:println("== string ==");
+    const line = "  name = Fire ";
+    const parts = line.split("=");
+    io:println(parts[0].trim().upper(), "->", parts[1].trim());
+    io:println("ação".len(), "ação".reverse(), "7".pad_start(3, "0"), "42".parse_int() + 1);
+
+    io:println("== map ==");
+    const stock = {"apple" = 3, "pear" = 0};
+    stock.merge({"fig" = 7, "pear" = 2});
+    io:println(stock, stock.values(), stock.get("kiwi", 0));
+
+    io:println("== object ==");
+    const p = Point:{x = 1, y = 2};
+    io:println(p.keys(), p.len());
+
+    io:println("== freeze ==");
+    io:println(CORES, CORES.is_frozen());
+    io:println(try CORES.push("roxo") else "CORES can't change");
+    const more = CORES.copy();
+    more.push("roxo");
+    io:println(more, more.is_frozen());
+}

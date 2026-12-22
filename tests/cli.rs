@@ -932,6 +932,95 @@ fn underscore_names_are_not_exported() {
     }
 }
 
+const COUNTER_LIB: &str = "var counter = 1;\nvar list = [1];\nconst fixed = [1];\nvar point = P:{x = 1};\ntype P { var x: int; }\nfunc bump() { counter += 1; counter++; return counter; }\nfunc replace() { list = [7]; }\n";
+
+#[test]
+fn members_of_an_imported_module_can_not_be_assigned() {
+    let assignments = [
+        "lib:counter = 50;",
+        "lib:counter += 1;",
+        "lib:counter -= 1;",
+        "lib:counter++;",
+        "lib:counter--;",
+        "lib:list = [];",
+        "lib:fixed = [];",
+        "lib:bump = nil;",
+        "lib[\"counter\"] = 1;",
+        "var other = lib; other:counter = 1;",
+        "var a = 0; a, lib:counter = 1, 2;",
+    ];
+
+    for assignment in assignments {
+        let error = project_err(
+            "import-assign",
+            &[
+                (
+                    "src/main.fire",
+                    &format!("import(\"./lib\") as lib;\nfunc main() {{ {assignment} }}\n"),
+                ),
+                ("src/lib.fire", COUNTER_LIB),
+            ],
+        );
+
+        assert!(
+            error.contains("cannot assign to a const field or member"),
+            "{assignment}: {error}"
+        );
+    }
+
+    let error = run_err(
+        "import-assign-std",
+        "import(\"math\") as math;\nfunc main() { math:pi = 3.0f64; }\n",
+    );
+    assert!(
+        error.contains("cannot assign to a const field or member"),
+        "{error}"
+    );
+}
+
+#[test]
+fn an_imported_module_shows_its_changes_and_its_values_can_change() {
+    let out = project_ok(
+        "import-live",
+        &[
+            (
+                "src/main.fire",
+                r#"import("io") as io;
+import("./lib") as lib;
+import("./other") as other;
+
+func main() {
+    io:println(lib:counter, lib:bump(), lib:counter, other:read());
+
+    lib:list.push(2);
+    lib:list[0] = 5;
+    lib:fixed.push(2);
+    lib:point.x = 4;
+    io:println(lib:list, lib:fixed, lib:point.x, other:list());
+
+    lib:replace();
+    io:println(lib:list, other:list());
+
+    lib:list.freeze();
+    io:println(try lib:list.push(1) else "frozen");
+    io:println(lib.keys().contains("counter"));
+}
+"#,
+            ),
+            ("src/lib.fire", COUNTER_LIB),
+            (
+                "src/other.fire",
+                "import(\"./lib\") as _lib;\nfunc read() { return _lib:counter; }\nfunc list() { return _lib:list; }\n",
+            ),
+        ],
+    );
+
+    assert_eq!(
+        out,
+        "1 3 3 3\n[5, 2] [1, 2] 4 [5, 2]\n[7] [7]\nfrozen\ntrue\n"
+    );
+}
+
 #[test]
 fn reexport_through_a_private_import() {
     let out = project_ok(

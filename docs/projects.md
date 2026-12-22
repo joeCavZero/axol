@@ -149,6 +149,27 @@ func grow(n) { return n * size; }       // exported
 A private name is simply not in the module: `m:_limit` fails with
 `attribute not found: '_limit'`, exactly like a name that does not exist.
 
+### Assigning to a member
+
+A program can read the members of a module it imported and change what they
+hold, but it can't assign to them, even to a `var`. Only the module's own
+functions change its globals:
+
+```fire
+// lib.fire
+var counter = 0;
+var list = [];
+func bump() { counter++; }
+
+// main.fire
+lib:bump();
+lib:counter;            // 1: always the current value
+lib:list.push(1);       // fine: the vector changes, unless it is frozen
+lib:counter = 50;       // error, and so are += and ++
+```
+
+### Special methods
+
 Special methods such as `__new` and `__string` live inside a `type`, not at
 the top of the file, so this rule does not touch them: an exported type keeps
 all its methods.

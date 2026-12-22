@@ -5,6 +5,7 @@ pub mod fs;
 pub mod import;
 pub mod io;
 pub mod math;
+pub mod methods;
 pub mod net;
 pub mod operations;
 pub mod os;

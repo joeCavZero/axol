@@ -8,7 +8,7 @@
 //! Module functions: `threads:spawn(f, args...)`, `threads:yield()`,
 //! `threads:sleep(ms)`.
 //!
-//! Methods (registered by `customs::register_customs`, `t` is the thread):
+//! Methods (registered by `methods::register`, `t` is the thread):
 //! `t.pause()`, `t.resume()`, `t.cancel()`, `t.state()`, `t.is_finished()`,
 //! `t.join()`, `t.get()` / `t.get(default)`.
 
@@ -37,7 +37,7 @@ pub fn setup(fire: &mut FireEnv) -> Result<FireUnit, FireError> {
     Ok(module)
 }
 
-/// The thread methods, by name, for `customs::register_customs`.
+/// The thread methods, by name, for `methods::register`.
 pub fn methods() -> [(&'static str, AxolNativeFunction); 7] {
     [
         ("pause", pause),
@@ -156,9 +156,6 @@ fn sleep(ctx: &mut FireNativeFunctionCallContext) -> Result<FireBindedCell, Fire
 
 /// The thread the method was called on (`arg 0`).
 ///
-/// It reads the pointer from the cell instead of asking for a mutable
-/// argument, so the methods that change a thread's state also work on
-/// `const t`: changing its state does not change a value of the program.
 fn receiver(ctx: &FireNativeFunctionCallContext, method: &str) -> Result<FireHeapPtr, FireError> {
     let ptr = match ctx.get_arg_cell(0).map(|cell| cell.value()) {
         Some(FireCell::Reference(ptr)) => *ptr,
@@ -197,9 +194,10 @@ fn thread_mut<'a>(
     ptr: FireHeapPtr,
 ) -> Result<&'a mut FireThread, FireError> {
     match ctx.get_value_mut(ptr) {
-        Some(FireValue::Box(FireBox::Thread(thread))) => Ok(thread),
-        Some(_) => Err(FireError::ExpectedThread),
-        None => Err(FireError::ThreadNotFound(ptr)),
+        Ok(FireValue::Box(FireBox::Thread(thread))) => Ok(thread),
+        Ok(_) => Err(FireError::ExpectedThread),
+        Err(FireError::HeapValueNotFound(_)) => Err(FireError::ThreadNotFound(ptr)),
+        Err(e) => Err(e),
     }
 }
 

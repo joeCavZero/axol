@@ -17,11 +17,11 @@
 //!   `__new` still builds the parent type: `type Point3 : Point { ... }`
 //!   needs its own `__new` (returning `Point3:{...}`) for `Point3(...)` to
 //!   build a `Point3`. `T:{...}` always works, with or without `__new`.
-//! - Thread values get the methods of `thread::methods` (`t.join()`, ...).
+//! - Built-in values get methods (`v.push(1)`, `t.join()`): see `methods`.
 
 use fire::prelude::*;
 
-use crate::standard::thread;
+use crate::standard::methods;
 
 /// Name of the constructor method `T(...)` calls.
 const CONSTRUCTOR: &str = "__new";
@@ -43,17 +43,7 @@ pub fn register_customs(fire: &mut FireEnv, unit: &mut FireUnit) -> Result<(), F
         }
     }
 
-    for (name, method) in thread::methods() {
-        match unit.register_custom_access(fire, name, method) {
-            Ok(()) => {}
-
-            Err(e) => {
-                return Err(e);
-            }
-        }
-    }
-
-    Ok(())
+    methods::register(fire, unit)
 }
 
 /// Resolves a call to a value that is not a function. Fire then runs the

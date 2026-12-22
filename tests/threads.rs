@@ -191,20 +191,20 @@ fn methods_require_a_thread() {
     assert_program_fails(
         "threads-recv-vec",
         "",
-        "[1].join();",
-        "join() expected a thread",
+        "[1].pause();",
+        "pause() is not supported for vec",
     );
     assert_program_fails(
         "threads-recv-str",
         "",
         "\"s\".state();",
-        "state() expected a thread",
+        "state() is not supported for string",
     );
     assert_program_fails(
         "threads-recv-obj",
         "type T { var x: int; }",
         "T:{x = 1}.pause();",
-        "pause() expected a thread",
+        "pause() is not supported for object",
     );
     assert_program_fails(
         "threads-spawn-int",

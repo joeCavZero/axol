@@ -1,7 +1,6 @@
 import("io") as io;
 import("os") as os;
 import("process") as process;
-import("strings") as strings;
 
 func echo(text) {
     if os:family() == "windows" {
@@ -15,7 +14,7 @@ func main() {
     const out = echo("hello from a child");
 
     io:println("code:", out.code, "success:", out.success);
-    io:println("stdout:", strings:trim_end(out.stdout));
+    io:println("stdout:", out.stdout.trim_end());
     io:println("is a process:Output:", out is process:Output);
     io:println("pid > 0:", process:pid() > 0);
 }

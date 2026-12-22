@@ -14,28 +14,28 @@ func main() {
     const word = "ação";
 
     io:println("== characters, not bytes ==");
-    io:println(word, "len =", strings:len(word), "byte_len =", strings:byte_len(word));
-    io:println("reverse:", strings:reverse(word));
-    io:println("slice(1, 3):", strings:slice(word, 1, 3));
-    io:println("chars:", strings:chars(word));
+    io:println(word, "len =", word.len(), "byte_len =", word.byte_len());
+    io:println("reverse:", word.reverse());
+    io:println("slice(1, 3):", word.slice(1, 3));
+    io:println("chars:", word.chars());
 
     io:println("== search ==");
-    io:println("find:", strings:find("banana", "an"), "rfind:", strings:rfind("banana", "an"));
-    io:println("missing:", strings:find("banana", "x"));
+    io:println("find:", "banana".find("an"), "rfind:", "banana".rfind("an"));
+    io:println("missing:", "banana".find("x"));
 
     io:println("== split and join ==");
-    const parts = strings:split("a,b,,c", ",");
+    const parts = "a,b,,c".split(",");
     io:println(parts);
-    io:println(strings:join(parts, " | "));
-    io:println(strings:lines("one\r\ntwo\nthree\n"));
-    io:println(strings:words("  many   spaces\there "));
+    io:println(parts.join(" | "));
+    io:println("one\r\ntwo\nthree\n".lines());
+    io:println("  many   spaces\there ".words());
 
     io:println("== building ==");
-    io:println(strings:upper("fire"), strings:repeat("ab", 3), strings:replace("a-b-c", "-", "+"));
-    io:println("[" .. strings:pad_start("42", 6, " ") .. "]", "[" .. strings:pad_end("42", 6, ".") .. "]");
+    io:println("fire".upper(), "ab".repeat(3), "a-b-c".replace("-", "+"));
+    io:println("[" .. "42".pad_start(6, " ") .. "]", "[" .. "42".pad_end(6, ".") .. "]");
 
     io:println("== parsing ==");
-    io:println(strings:parse_int("-12"), strings:parse_int(" 12"), strings:parse_uint("7"), strings:parse_float("2.5"));
+    io:println("-12".parse_int(), " 12".parse_int(), "7".parse_uint(), "2.5".parse_float());
 
     io:println("== from ==");
     io:println(strings:from([1, "two", Point:{x = 3, y = 4}]));
