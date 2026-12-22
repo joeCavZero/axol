@@ -204,9 +204,10 @@ USAGE:
 
 COMMANDS:
     new <name>                    Create a project: <name>/axol.toml and
-                                  <name>/src/mod.fire
+                                  <name>/src/main.fire
     run                           Run the project around the current folder
-                                  (looks for axol.toml upwards; calls main)
+                                  (looks for axol.toml upwards; calls main
+                                  of its entry file, src/main.fire by default)
     run -- [args...]              Run the project with arguments (os:args())
     run <file.fire> [args...]     Run a single file (calls main; std imports
                                   only). Arguments after the file go to the

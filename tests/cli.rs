@@ -87,11 +87,11 @@ fn program_without_main_fails() {
 
     let error = project_err(
         "no-main-project",
-        &[("src/mod.fire", "func helper() { return 1; }\n")],
+        &[("src/main.fire", "func helper() { return 1; }\n")],
     );
 
     assert!(
-        error.contains("mod.fire' must declare func main"),
+        error.contains("'src/main.fire' must declare func main"),
         "{error}"
     );
 }
@@ -158,7 +158,14 @@ fn new_creates_a_project_that_says_hello() {
 
     assert_clean_success(&output);
     assert!(dir.join("hello/axol.toml").is_file());
-    assert!(dir.join("hello/src/mod.fire").is_file());
+    assert!(dir.join("hello/src/main.fire").is_file());
+    assert!(!dir.join("hello/src/mod.fire").exists());
+
+    let manifest = fs::read_to_string(dir.join("hello/axol.toml")).unwrap();
+    assert_eq!(
+        manifest,
+        "name = \"hello\"\nversion = \"0.1.0\"\nentry = \"src/main.fire\"\n"
+    );
 
     let output = run_project_in(&dir.join("hello"), &[]);
 
@@ -185,7 +192,7 @@ fn manifest_errors_are_reported() {
         "axol.toml",
         "name = \"x\"\nversion = \"1\"\nmain = \"a\"\n",
     );
-    write_file(&root, "src/mod.fire", "func main() {}\n");
+    write_file(&root, "src/main.fire", "func main() {}\n");
 
     let output = run_project_in(&root, &[]);
 
@@ -200,32 +207,260 @@ fn manifest_errors_are_reported() {
     assert_stderr_contains(&output, "version");
 }
 
-#[test]
-fn entry_folder_comes_from_the_manifest() {
-    let root = temp_dir("entry-folder");
+/// Runs a project whose `axol.toml` has this `entry`.
+fn run_with_entry(name: &str, entry: &str, files: &[(&str, &str)]) -> std::process::Output {
+    let root = write_project(name, files);
     write_file(
         &root,
         "axol.toml",
-        "name = \"app\"\nversion = \"1.0.0\"\nentry = \"app\"\n",
+        &format!("name = \"app\"\nversion = \"1.0.0\"\nentry = \"{entry}\"\n"),
     );
-    write_file(
-        &root,
-        "app/mod.fire",
-        "import(\"io\") as io;\nimport(\"/lib\") as lib;\nfunc main() { io:println(lib:x); }\n",
-    );
-    write_file(&root, "app/lib/mod.fire", "const x = 7;\n");
 
-    let output = run_project_in(&root, &[]);
+    run_project_in(&root, &[])
+}
+
+const HELLO_MAIN: &str = "import(\"io\") as io;\nfunc main() { io:println(\"main\"); }\n";
+
+#[test]
+fn entry_file_comes_from_the_manifest() {
+    // `/` is the folder of the entry file, whatever its name and depth.
+    for entry in ["app/start.fire", "./app/start.fire", "app/cmd/start.fire"] {
+        let dir = entry.trim_end_matches("/start.fire");
+        let output = run_with_entry(
+            "entry-custom",
+            entry,
+            &[
+                (
+                    entry,
+                    "import(\"io\") as io;\nimport(\"/lib\") as lib;\nimport(\"./side\") as side;\nfunc main() { io:println(lib:x, side:y); }\n",
+                ),
+                (&format!("{dir}/lib/mod.fire"), "const x = 7;\n"),
+                (&format!("{dir}/side.fire"), "const y = 8;\n"),
+                ("src/main.fire", HELLO_MAIN),
+            ],
+        );
+
+        assert_clean_success(&output);
+        assert_eq!(stdout(&output), "7 8\n", "{entry}");
+    }
+
+    // Next to axol.toml.
+    let output = run_with_entry(
+        "entry-at-root",
+        "prog.fire",
+        &[
+            (
+                "prog.fire",
+                "import(\"io\") as io;\nimport(\"/lib\") as lib;\nfunc main() { io:println(lib:x); }\n",
+            ),
+            ("lib/mod.fire", "const x = 7;\n"),
+        ],
+    );
 
     assert_clean_success(&output);
     assert_eq!(stdout(&output), "7\n");
+}
 
-    // A project whose entry folder has no mod.fire.
-    write_file(&root, "axol.toml", "name = \"app\"\nversion = \"1.0.0\"\n");
+#[test]
+fn invalid_entries_fail() {
+    let cases = [
+        ("src", "entry must be a file, e.g. \"src/main.fire\""),
+        ("src/", "entry must be a file, e.g. \"src/main.fire\""),
+        ("nope", "entry must end in .fire, got \"nope\""),
+        ("src/main.txt", "entry must end in .fire"),
+        ("src/mod.fire", "entry can't be a mod.fire"),
+        ("mod.fire", "entry can't be a mod.fire"),
+        ("../main.fire", "entry must be a file inside the project"),
+        (
+            "src/../../x.fire",
+            "entry must be a file inside the project",
+        ),
+        ("/tmp/main.fire", "entry must be a file inside the project"),
+        ("", "entry must not be empty"),
+    ];
+
+    for (entry, expected) in cases {
+        let output = run_with_entry(
+            "entry-invalid",
+            entry,
+            &[("src/main.fire", HELLO_MAIN), ("src/mod.fire", HELLO_MAIN)],
+        );
+
+        assert_failure(&output);
+        assert_stderr_contains(&output, expected);
+        assert_stderr_contains(&output, "axol.toml");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn entry_can_not_link_out_of_the_project() {
+    let outside = write_file(&temp_dir("entry-outside"), "main.fire", HELLO_MAIN);
+    let root = write_project("entry-link", &[("src/x.fire", "")]);
+    std::os::unix::fs::symlink(outside, root.join("src/main.fire")).unwrap();
+
     let output = run_project_in(&root, &[]);
 
     assert_failure(&output);
-    assert_stderr_contains(&output, "does not exist");
+    assert_stderr_contains(&output, "entry must be a file inside the project");
+}
+
+#[test]
+fn a_project_with_only_the_entry_file_runs() {
+    assert_eq!(
+        project_ok("only-main", &[("src/main.fire", HELLO_MAIN)]),
+        "main\n"
+    );
+}
+
+#[test]
+fn a_library_has_nothing_to_run() {
+    let error = project_err("only-mod", &[("src/mod.fire", "const x = 1;\n")]);
+
+    assert!(
+        error.contains("this project is a library: nothing to run (missing src/main.fire)"),
+        "{error}"
+    );
+
+    // Even when its mod.fire has a main; the path is the real entry's.
+    let output = run_with_entry(
+        "only-mod-custom",
+        "lib/start.fire",
+        &[("lib/mod.fire", HELLO_MAIN)],
+    );
+
+    assert_failure(&output);
+    assert_stderr_contains(&output, "nothing to run (missing lib/start.fire)");
+}
+
+#[test]
+fn a_missing_entry_file_is_reported() {
+    for files in [&[][..], &[("src/other.fire", "const x = 1;\n")][..]] {
+        let error = project_err("no-entry", files);
+
+        assert!(error.contains("entry file not found"), "{error}");
+        assert!(error.contains("src/main.fire"), "{error}");
+    }
+}
+
+#[test]
+fn the_root_module_is_not_the_entry() {
+    // main.fire runs; mod.fire, without a main, loads only when imported.
+    let module = "import(\"io\") as _io;\nvar _loaded = load();\nfunc load() { _io:println(\"mod loaded\"); return true; }\nconst x = 5;\nconst _hidden = 6;\n";
+
+    let out = project_ok(
+        "main-and-mod",
+        &[("src/main.fire", HELLO_MAIN), ("src/mod.fire", module)],
+    );
+    assert_eq!(out, "main\n");
+
+    let out = project_ok(
+        "import-root",
+        &[
+            (
+                "src/main.fire",
+                "import(\"io\") as io;\nimport(\"/\") as root;\nimport(\"./sub\") as sub;\nfunc main() { io:println(root:x, sub:get()); }\n",
+            ),
+            ("src/mod.fire", module),
+            (
+                "src/sub/mod.fire",
+                "import(\"/\") as _root;\nfunc get() { return _root:x; }\n",
+            ),
+        ],
+    );
+    assert_eq!(out, "mod loaded\n5 5\n");
+
+    let error = project_err(
+        "import-root-private",
+        &[
+            (
+                "src/main.fire",
+                "import(\"/\") as root;\nfunc main() { return root:_hidden; }\n",
+            ),
+            ("src/mod.fire", module),
+        ],
+    );
+    assert!(error.contains("attribute not found: '_hidden'"), "{error}");
+}
+
+#[test]
+fn importing_the_root_needs_its_mod_fire() {
+    let error = project_err(
+        "import-root-missing",
+        &[("src/main.fire", "import(\"/\") as root;\nfunc main() {}\n")],
+    );
+
+    assert!(error.contains("import(\"/\") failed"), "{error}");
+    assert!(
+        error.contains("the project exports nothing: no mod.fire in"),
+        "{error}"
+    );
+}
+
+#[test]
+fn the_entry_file_can_not_be_imported() {
+    let expected = "the entry file can't be imported";
+
+    // By itself, by a sibling, by a subfolder and by the root's mod.fire.
+    let importers = [
+        ("src/main.fire", "./main"),
+        ("src/main.fire", "/main"),
+        ("src/side.fire", "./main"),
+        ("src/side.fire", "/main"),
+        ("src/sub/mod.fire", "/main"),
+        ("src/mod.fire", "./main"),
+    ];
+
+    for (importer, path) in importers {
+        let import_entry = format!("import(\"{path}\") as m;\n");
+        let entry_import = match importer {
+            "src/main.fire" => import_entry.clone(),
+            "src/side.fire" => "import(\"./side\") as s;\n".to_string(),
+            "src/sub/mod.fire" => "import(\"./sub\") as s;\n".to_string(),
+            _ => "import(\"/\") as s;\n".to_string(),
+        };
+        let main = format!("{entry_import}func main() {{}}\n");
+        let mut files = vec![("src/main.fire", main.as_str())];
+
+        if importer != "src/main.fire" {
+            files.push((importer, &import_entry));
+        }
+
+        let error = project_err("import-entry", &files);
+
+        assert!(error.contains(expected), "{importer} {path}: {error}");
+    }
+
+    // An entry with another name, too.
+    let output = run_with_entry(
+        "import-entry-custom",
+        "app/start.fire",
+        &[
+            ("app/start.fire", "import(\"./x\") as x;\nfunc main() {}\n"),
+            ("app/x.fire", "import(\"./start\") as s;\n"),
+        ],
+    );
+
+    assert_failure(&output);
+    assert_stderr_contains(&output, expected);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_entry_file_can_not_be_imported_through_a_link() {
+    let root = write_project(
+        "import-entry-link",
+        &[(
+            "src/main.fire",
+            "import(\"./alias\") as a;\nfunc main() {}\n",
+        )],
+    );
+    std::os::unix::fs::symlink("main.fire", root.join("src/alias.fire")).unwrap();
+
+    let output = run_project_in(&root, &[]);
+
+    assert_failure(&output);
+    assert_stderr_contains(&output, "the entry file can't be imported");
 }
 
 // ---------------------------------------------------------------- io output
@@ -412,7 +647,7 @@ fn folders_files_and_root_paths() {
         "import-paths",
         &[
             (
-                "src/mod.fire",
+                "src/main.fire",
                 "import(\"io\") as io;\nimport(\"./app\") as app;\nfunc main() { io:println(app:name()); }\n",
             ),
             (
@@ -443,7 +678,7 @@ fn module_imported_twice_is_loaded_once() {
         "import-cache",
         &[
             (
-                "src/mod.fire",
+                "src/main.fire",
                 r#"import("io") as io;
 import("./first") as first;
 import("/second") as second;
@@ -491,7 +726,7 @@ fn cyclic_import_terminates() {
         "import-cycle",
         &[
             (
-                "src/mod.fire",
+                "src/main.fire",
                 "import(\"io\") as io;\nimport(\"./a\") as a;\nfunc main() { io:println(a:name()); }\n",
             ),
             (
@@ -507,13 +742,17 @@ fn cyclic_import_terminates() {
 
     assert_eq!(out, "a\n");
 
-    // A cycle back to the entry gets the entry itself.
+    // A cycle through the root's mod.fire.
     let out = project_ok(
-        "import-cycle-entry",
+        "import-cycle-root",
         &[
             (
+                "src/main.fire",
+                "import(\"io\") as io;\nimport(\"/\") as root;\nfunc main() { io:println(root:a:back()); }\n",
+            ),
+            (
                 "src/mod.fire",
-                "import(\"io\") as io;\nimport(\"./a\") as a;\nfunc tag() { return \"entry\"; }\nfunc main() { io:println(a:back()); }\n",
+                "import(\"./a\") as a;\nfunc tag() { return \"root\"; }\n",
             ),
             (
                 "src/a.fire",
@@ -522,7 +761,7 @@ fn cyclic_import_terminates() {
         ],
     );
 
-    assert_eq!(out, "entry\n");
+    assert_eq!(out, "root\n");
 }
 
 #[test]
@@ -537,7 +776,7 @@ fn missing_local_module_fails() {
     let error = project_err(
         "import-missing",
         &[(
-            "src/mod.fire",
+            "src/main.fire",
             "import(\"./missing\") as m;\nfunc main() {}\n",
         )],
     );
@@ -584,7 +823,7 @@ fn bad_import_paths_fail() {
             "import-bad-path",
             &[
                 (
-                    "src/mod.fire",
+                    "src/main.fire",
                     &format!("import(\"{path}\") as m;\nfunc main() {{}}\n"),
                 ),
                 ("src/util.fire", "const x = 1;\n"),
@@ -600,7 +839,7 @@ fn file_and_folder_with_the_same_name_are_ambiguous() {
     let error = project_err(
         "import-ambiguous",
         &[
-            ("src/mod.fire", "import(\"./x\") as x;\nfunc main() {}\n"),
+            ("src/main.fire", "import(\"./x\") as x;\nfunc main() {}\n"),
             ("src/x.fire", "const a = 1;\n"),
             ("src/x/mod.fire", "const a = 2;\n"),
         ],
@@ -620,7 +859,7 @@ fn files_are_private_to_their_folder() {
             "import-private-file",
             &[
                 (
-                    "src/mod.fire",
+                    "src/main.fire",
                     &format!("import(\"{path}\") as c;\nfunc main() {{}}\n"),
                 ),
                 ("src/shapes/mod.fire", "import(\"./circle\") as _circle;\n"),
@@ -639,7 +878,7 @@ fn files_are_private_to_their_folder() {
         "import-private-root-file",
         &[
             (
-                "src/mod.fire",
+                "src/main.fire",
                 "import(\"./sub\") as sub;\nfunc main() {}\n",
             ),
             ("src/helper.fire", "const x = 1;\n"),
@@ -657,7 +896,7 @@ fn files_are_private_to_their_folder() {
 fn underscore_names_are_not_exported() {
     let files = |body: &str| {
         [
-            ("src/mod.fire".to_string(), format!("{IO}import(\"./m\") as m;\nfunc main() {{ {body} }}\n")),
+            ("src/main.fire".to_string(), format!("{IO}import(\"./m\") as m;\nfunc main() {{ {body} }}\n")),
             (
                 "src/m/mod.fire".to_string(),
                 "import(\"io\") as io;\nimport(\"math\") as _math;\nconst _secret = 1;\nconst __dunder = 2;\nfunc _hidden() { return 3; }\nconst shown = 4;\nfunc visible() { return _secret + __dunder + _hidden(); }\n"
@@ -699,7 +938,7 @@ fn reexport_through_a_private_import() {
         "import-reexport",
         &[
             (
-                "src/mod.fire",
+                "src/main.fire",
                 "import(\"io\") as io;\nimport(\"./api\") as api;\nfunc main() { io:println(api:foo(), api:version); }\n",
             ),
             (
@@ -719,7 +958,7 @@ fn special_methods_are_not_private() {
         "import-special-methods",
         &[
             (
-                "src/mod.fire",
+                "src/main.fire",
                 "import(\"io\") as io;\nimport(\"./geo\") as geo;\nfunc main() { io:println(geo:Point(1, 2)); }\n",
             ),
             (
@@ -738,7 +977,7 @@ fn error_in_imported_module_points_to_that_module() {
         "import-error",
         &[
             (
-                "src/mod.fire",
+                "src/main.fire",
                 "import(\"./broken\") as broken;\nfunc main() { broken:fail(); }\n",
             ),
             (
@@ -777,11 +1016,11 @@ fn runtime_error_is_rendered_like_rustc() {
 fn syntax_error_shows_the_detail_at_the_caret() {
     let error = project_err(
         "error-syntax",
-        &[("src/mod.fire", "func main() {\n    var x = 1\n}\n")],
+        &[("src/main.fire", "func main() {\n    var x = 1\n}\n")],
     );
 
     assert!(error.starts_with("error: missing ';'"), "{error}");
-    assert!(error.contains(" --> src/mod.fire:2:"), "{error}");
+    assert!(error.contains(" --> src/main.fire:2:"), "{error}");
     assert!(error.contains("2 |     var x = 1\n"), "{error}");
     assert!(error.contains("^ expected ';'"), "{error}");
     assert!(!error.contains("multiple errors"), "{error}");
@@ -793,21 +1032,21 @@ fn errors_across_a_native_call_show_a_stack_trace() {
     let error = project_err(
         "error-trace",
         &[(
-            "src/mod.fire",
+            "src/main.fire",
             "import(\"io\") as io;\nimport(\"threads\") as threads;\n\nfunc work() {\n    return [1][5];\n}\n\nfunc main() {\n    var t = threads:spawn(work);\n    t.join();\n    io:println(t.get());\n}\n",
         )],
     );
 
     assert!(error.starts_with("error: index out of bounds\n"), "{error}");
-    assert!(error.contains(" --> src/mod.fire:5:"), "{error}");
+    assert!(error.contains(" --> src/main.fire:5:"), "{error}");
     assert!(error.contains("^ index 5, length 1"), "{error}");
     assert!(error.contains("= stack trace:\n"), "{error}");
     assert!(
-        error.contains("      in work at src/mod.fire:5:"),
+        error.contains("      in work at src/main.fire:5:"),
         "{error}"
     );
     assert!(
-        error.contains("      in main at src/mod.fire:10:"),
+        error.contains("      in main at src/main.fire:10:"),
         "{error}"
     );
 }
@@ -818,7 +1057,7 @@ fn compile_error_in_an_imported_module_names_the_import() {
         "error-import-syntax",
         &[
             (
-                "src/mod.fire",
+                "src/main.fire",
                 "import(\"./broken\") as broken;\nfunc main() {}\n",
             ),
             ("src/broken.fire", "func f() {\n    var a = 1\n}\n"),
@@ -827,7 +1066,7 @@ fn compile_error_in_an_imported_module_names_the_import() {
 
     assert!(error.contains(" --> src/broken.fire:2:"), "{error}");
     assert!(
-        error.contains("= note: imported from src/mod.fire:1:"),
+        error.contains("= note: imported from src/main.fire:1:"),
         "{error}"
     );
     assert!(!error.contains("stack trace"), "{error}");

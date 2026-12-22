@@ -2,4 +2,4 @@
 # folder inside it).
 name = "shapes"
 version = "0.1.0"
-entry = "src"
+entry = "src/main.fire"

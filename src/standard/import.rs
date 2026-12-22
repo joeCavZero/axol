@@ -3,8 +3,12 @@
 //! - `"io"` (no slash): a std module.
 //! - `"./x"`: `x.fire` or the folder `x/mod.fire`, next to the importing
 //!   file. If both exist, the import is ambiguous.
-//! - `"/a/b"`: from the project root (the entry folder): `a/b.fire` or
-//!   `a/b/mod.fire`.
+//! - `"/a/b"`: from the project root (the folder of the entry file):
+//!   `a/b.fire` or `a/b/mod.fire`.
+//! - `"/"`: the project root's own `mod.fire`, if there is one.
+//!
+//! The entry file is where the program starts, not a module: no path can
+//! import it.
 //!
 //! A path never ends in `.fire` and never contains `..`. A file that is not
 //! a `mod.fire` can only be imported by files of its own folder: other
@@ -61,9 +65,10 @@ pub enum AxolImportScope {
     /// `axol run file.fire`: only the std.
     SingleFile,
 
-    /// A project: `/...` paths start at `root`, the entry folder
-    /// (canonical).
-    Project { root: PathBuf },
+    /// A project: `/...` paths start at `root`, the folder of the entry
+    /// file. `entry` is that file, which can't be imported. Both are
+    /// canonical.
+    Project { root: PathBuf, entry: PathBuf },
 }
 
 const NEEDS_PROJECT: &str = "local imports need a project: create one with axol new";
@@ -181,9 +186,9 @@ pub fn resolve_import(
         return Ok(AxolImportTarget::Std(path.to_string()));
     };
 
-    let root = match scope {
+    let (root, entry) = match scope {
         AxolImportScope::SingleFile => return Err(NEEDS_PROJECT.to_string()),
-        AxolImportScope::Project { root } => root,
+        AxolImportScope::Project { root, entry } => (root, entry),
     };
 
     let parts: Vec<&str> = if rest.is_empty() {
@@ -221,9 +226,12 @@ pub fn resolve_import(
         let module = root.join(MODULE_FILE);
 
         return if module.is_file() {
-            canonical(&module)
+            importable(&module, entry).map(AxolImportTarget::Local)
         } else {
-            Err(format!("no {MODULE_FILE} in the project root"))
+            Err(format!(
+                "the project exports nothing: no {MODULE_FILE} in '{}'",
+                root.to_string_lossy()
+            ))
         };
     };
 
@@ -245,9 +253,8 @@ pub fn resolve_import(
         }
 
         (true, false) => {
-            let file = match canonical(&as_file) {
-                Ok(AxolImportTarget::Local(file)) => file,
-                Ok(other) => return Ok(other),
+            let file = match importable(&as_file, entry) {
+                Ok(file) => file,
                 Err(problem) => return Err(problem),
             };
 
@@ -276,12 +283,15 @@ pub fn resolve_import(
         }
     };
 
-    canonical(&target)
+    importable(&target, entry).map(AxolImportTarget::Local)
 }
 
-fn canonical(path: &Path) -> Result<AxolImportTarget, String> {
+/// The canonical path of a module file, which must not be the entry file
+/// (reached through a symbolic link included).
+fn importable(path: &Path, entry: &Path) -> Result<PathBuf, String> {
     match fs::canonicalize(path) {
-        Ok(path) => Ok(AxolImportTarget::Local(path)),
+        Ok(path) if path == entry => Err("the entry file can't be imported".to_string()),
+        Ok(path) => Ok(path),
         Err(e) => Err(format!("cannot open '{}': {e}", path.to_string_lossy())),
     }
 }
@@ -320,7 +330,7 @@ fn modified_time(path: &Path) -> Option<SystemTime> {
 }
 
 /// Records a file whose init is about to run (`loaded: false`) or has run.
-pub fn cache_unit(cache: &AxolImportCache, path: &Path, unit: &FireUnit, loaded: bool) {
+fn cache_unit(cache: &AxolImportCache, path: &Path, unit: &FireUnit, loaded: bool) {
     let modified = modified_time(path);
     let unit = unit.clone();
 
@@ -434,7 +444,9 @@ mod tests {
 
         let root = fs::canonicalize(&root).unwrap();
 
-        (root.clone(), AxolImportScope::Project { root })
+        let entry = root.join("main.fire");
+
+        (root.clone(), AxolImportScope::Project { root, entry })
     }
 
     fn resolve(path: &str, importer: &Path, scope: &AxolImportScope) -> Result<PathBuf, String> {
@@ -473,13 +485,14 @@ mod tests {
         let (root, scope) = project(
             "files",
             &[
+                "main.fire",
                 "mod.fire",
                 "util.fire",
                 "shapes/mod.fire",
                 "shapes/circle.fire",
             ],
         );
-        let entry = root.join("mod.fire");
+        let entry = root.join("main.fire");
 
         assert_eq!(
             resolve("./util", &entry, &scope),
@@ -523,8 +536,8 @@ mod tests {
 
     #[test]
     fn rejected_paths() {
-        let (root, scope) = project("rejected", &["mod.fire", "x.fire", "x/mod.fire"]);
-        let entry = root.join("mod.fire");
+        let (root, scope) = project("rejected", &["main.fire", "x.fire", "x/mod.fire"]);
+        let entry = root.join("main.fire");
 
         let cases = [
             ("./x.fire", "never end in .fire"),
@@ -534,6 +547,9 @@ mod tests {
             ("./missing", "no missing.fire or missing/mod.fire"),
             ("./", "names no module"),
             ("./a//b", "empty or '.' part"),
+            ("./main", "the entry file can't be imported"),
+            ("/main", "the entry file can't be imported"),
+            ("/", "the project exports nothing: no mod.fire in"),
         ];
 
         for (path, expected) in cases {

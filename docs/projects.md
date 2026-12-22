@@ -7,7 +7,7 @@ initializers, then calls its `func main`.
 ## Creating and running
 
 ```text
-axol new hello        # creates hello/axol.toml and hello/src/mod.fire
+axol new hello        # creates hello/axol.toml and hello/src/main.fire
 cd hello
 axol run              # prints Hello, world!
 axol run -- a b       # passes a, b to the program: os:args() is ["a", "b"]
@@ -25,39 +25,70 @@ axol run: no axol.toml found in '/home/me' or any folder above it: create a proj
 (`import("io")`), but a local import fails with
 `local imports need a project: create one with axol new`.
 
+## main.fire and mod.fire
+
+Two file names have a role in a project:
+
+- **`main.fire` is where the program starts.** `axol run` loads it and calls
+  its `func main`. There is one per project (the `entry` of `axol.toml`), and
+  no file can import it.
+- **`mod.fire` is what a folder exports.** Importing a folder loads its
+  `mod.fire`. It needs no `func main`, and `axol run` never starts from it.
+
+The entry's folder can hold both. Its `mod.fire` is optional and is the
+project seen as a library: what `import("/")` loads.
+
+| In `src/`                  | `axol run`                        | `import("/")`    |
+|----------------------------|-----------------------------------|------------------|
+| only `main.fire`           | runs it                           | error            |
+| only `mod.fire`            | error: the project is a library   | loads `mod.fire` |
+| `main.fire` and `mod.fire` | runs `main.fire`                  | loads `mod.fire` |
+| neither                    | error: entry file not found       | error            |
+
+Running a library fails with
+`this project is a library: nothing to run (missing src/main.fire)`.
+
 ## axol.toml
 
 ```toml
 # comments start with '#'
 name = "hello"
 version = "0.1.0"
-entry = "src"
+entry = "src/main.fire"
 ```
 
-| Field     | Required | Meaning                                                  |
-|-----------|----------|----------------------------------------------------------|
-| `name`    | yes      | the project's name                                       |
-| `version` | yes      | the project's version                                    |
-| `entry`   | no       | the entry folder, relative to `axol.toml`; default `src` |
+| Field     | Required | Meaning                                                           |
+|-----------|----------|-------------------------------------------------------------------|
+| `name`    | yes      | the project's name                                                |
+| `version` | yes      | the project's version                                             |
+| `entry`   | no       | the entry file, relative to `axol.toml`; default `src/main.fire`  |
 
 Values are double-quoted strings, where `\"` and `\\` are the only escapes.
 An unknown field, a field set twice or a missing `name` or `version` is an
-error. `entry` must stay inside the project: no absolute path and no `..`.
+error.
 
-The program starts at `<entry>/mod.fire`, which must declare `func main`.
+The program starts at the `entry` file, which must declare `func main`. Its
+folder is the project root of `/...` imports. The `entry`:
+
+- must end in `.fire` and can't be a `mod.fire`;
+- must stay inside the project: no absolute path, no `..`, and no symbolic
+  link to a file outside;
+- must be a file, not a folder. Older projects had `entry = "src"`, with the
+  program in `src/mod.fire`: rename that file to `src/main.fire` and set
+  `entry = "src/main.fire"` (or remove the line).
 
 ## Modules are folders
 
 A folder becomes a module through its `mod.fire`: importing the folder loads
 that file. Other `.fire` files in a folder are private to it: only files of
-the same folder can import them, usually its `mod.fire`. A `.fire` file that
-no module imports is not part of the program.
+the same folder can import them, usually its `mod.fire`. Apart from
+the entry file, a `.fire` file that nothing imports is not part of the program.
 
 ```text
 shapes/
 ├── axol.toml
 └── src/
-    ├── mod.fire            entry: import("./geometry"), import("./report")
+    ├── main.fire           entry: import("./geometry"), import("./report")
     ├── report.fire         only src/ files can import it
     ├── util/
     │   └── mod.fire        import("/util") from anywhere
@@ -76,8 +107,8 @@ shapes/
 | `"io"`      | the std module `io` (no slash: always the std)                      |
 | `"./x"`     | `x.fire` or `x/mod.fire`, in the importing file's folder            |
 | `"./a/b"`   | `a/b.fire` or `a/b/mod.fire`, below the importing file's folder     |
-| `"/a/b"`    | `a/b.fire` or `a/b/mod.fire`, below the project root (entry folder) |
-| `"/"`       | the entry's own `mod.fire`                                          |
+| `"/a/b"`    | `a/b.fire` or `a/b/mod.fire`, below the entry file's folder         |
+| `"/"`       | the `mod.fire` of the entry file's folder, if it has one            |
 
 Paths are checked before anything is loaded:
 
@@ -85,6 +116,11 @@ Paths are checked before anything is loaded:
   `import paths never end in .fire: write "./x"`.
 - `..` is not allowed: reach other folders from the root with `/...`.
 - A local path starts with `./` or `/`: `"a/b"` is an error.
+- The entry file can't be imported, by any path or file: `"./main"` fails
+  with `the entry file can't be imported`. Move what others need to another
+  file.
+- `"/"` without a `mod.fire` in the entry's folder fails with
+  `the project exports nothing: no mod.fire in '...'`.
 - If both `x.fire` and `x/mod.fire` exist, `"./x"` is ambiguous and fails.
 - A file that is not a `mod.fire` (`"./x"` resolving to `x.fire`) can only
   be imported from its own folder. From elsewhere it fails with

@@ -9,7 +9,7 @@
 //!   |
 //!   = stack trace:
 //!       in fail at src/broken.fire:5:13
-//!       in main at src/mod.fire:2:22
+//!       in main at src/main.fire:2:22
 //! ```
 //!
 //! Compile errors come from Fire's diagnostics (message, detail, position);

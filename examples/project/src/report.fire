@@ -1,7 +1,7 @@
 // report.fire is not a mod.fire: only files in src/ can import it.
 import("io") as _io;
 
-// `/...` starts at the project's entry folder (src/).
+// `/...` starts at the folder of the entry file (src/).
 import("/util") as _util;
 
 func line(label, value) {

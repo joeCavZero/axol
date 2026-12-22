@@ -151,9 +151,9 @@ pub fn run_source(name: &str, source: &str) -> Output {
     run_file(&file)
 }
 
-/// Creates a temporary project: an `axol.toml` named `name` (entry `src`)
-/// plus `files`, given as (path from the project root, source). Returns the
-/// project's root.
+/// Creates a temporary project: an `axol.toml` named `name` (default entry:
+/// `src/main.fire`) plus `files`, given as (path from the project root,
+/// source). Returns the project's root.
 pub fn write_project(name: &str, files: &[(&str, &str)]) -> PathBuf {
     let root = temp_dir(name);
 

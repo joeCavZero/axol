@@ -177,7 +177,7 @@ fn operations_work_inside_imported_modules() {
                 "type T { var __type = T; }\nfunc check(v) { return [v is int, v impls [string], T:{} is T]; }\n",
             ),
             (
-                "src/mod.fire",
+                "src/main.fire",
                 "import(\"io\") as io;\nimport(\"./m\") as m;\nfunc main() { io:println(m:check(1), m:check(\"a\")); }\n",
             ),
         ],

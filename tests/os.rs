@@ -16,7 +16,7 @@ fn arguments_after_the_double_dash_reach_a_project() {
     let root = write_project(
         "os_args_project",
         &[(
-            "src/mod.fire",
+            "src/main.fire",
             "import(\"io\") as io;\nimport(\"os\") as os;\nfunc main() { io:println(os:args()); }\n",
         )],
     );

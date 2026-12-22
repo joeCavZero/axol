@@ -7,15 +7,16 @@ use std::rc::Rc;
 use fire::prelude::*;
 
 use crate::debug::error::{FireErrorSources, format_fire_error_with_env, format_message};
-use crate::project::{AxolProject, MANIFEST, MODULE_FILE};
-use crate::standard::import::{self, AxolImportCache, AxolImportScope, cache_unit};
+use crate::project::{AxolProject, MODULE_FILE};
+use crate::standard::import::{self, AxolImportCache, AxolImportScope};
 use crate::standard::standard;
 
 /// What `axol run` runs. Either way the entry file only holds declarations:
 /// its init runs first and then its global `main` function.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AxolTarget {
-    /// A project: the entry is `<entry>/mod.fire`, and local imports work.
+    /// A project: the entry is the file named in `axol.toml`, and local
+    /// imports work.
     Project(AxolProject),
 
     /// A single `.fire` file, which can only import the std.
@@ -65,8 +66,6 @@ pub fn execute_with_env(
         },
     };
 
-    let is_project = matches!(scope, AxolImportScope::Project { .. });
-
     let mut core = FireUnit::library();
     let error_sources = FireErrorSources::new();
     error_sources.insert_path(0, &entry_path);
@@ -89,7 +88,7 @@ pub fn execute_with_env(
         &mut fire,
         &mut core,
         std_registry,
-        import_cache.clone(),
+        import_cache,
         error_sources.clone(),
         entry_path.clone(),
         scope,
@@ -128,22 +127,12 @@ pub fn execute_with_env(
         }
     };
 
-    // In a project the entry is a module like any other: `import("/")` or
-    // a cycle back to it gets this unit instead of a second copy.
-    if is_project {
-        cache_unit(&import_cache, &entry_path, &unit, false);
-    }
-
     match fire.run(init, &unit) {
         Ok(_) => {}
 
         Err(e) => {
             return Err(format_fire_error_with_env(e, &error_sources, &fire));
         }
-    }
-
-    if is_project {
-        cache_unit(&import_cache, &entry_path, &unit, true);
     }
 
     if !declares_main(&fire, &unit) {
@@ -167,33 +156,38 @@ fn declares_main(fire: &FireEnv, unit: &FireUnit) -> bool {
         .any(|(name, _)| fire.get_pooled_name(*name).map(String::as_str) == Some("main"))
 }
 
-/// The canonical entry file of a project and its import scope.
+/// The entry file of a project, in its canonical folder, and the project's
+/// import scope.
 fn project_entry(project: &AxolProject) -> Result<(PathBuf, AxolImportScope), String> {
-    let entry_dir = project.entry_dir();
+    let file = project.entry_file();
+    let shown = file.to_string_lossy();
 
-    let root = match fs::canonicalize(&entry_dir) {
-        Ok(root) if root.is_dir() => root,
-
-        Ok(_) | Err(_) => {
-            return Err(format!(
-                "project '{}': the entry folder '{}' does not exist (set 'entry' in {MANIFEST})",
-                project.manifest.name,
-                entry_dir.to_string_lossy(),
-            ));
-        }
+    let (Some(dir), Some(file_name)) = (file.parent(), file.file_name()) else {
+        return Err(format!("the entry '{shown}' does not name a file"));
     };
 
-    let entry_path = root.join(MODULE_FILE);
+    if !file.is_file() {
+        if dir.join(MODULE_FILE).is_file() {
+            return Err(format!(
+                "this project is a library: nothing to run (missing {})",
+                project.manifest.entry
+            ));
+        }
 
-    if !entry_path.is_file() {
         return Err(format!(
-            "project '{}': missing '{}': the entry folder needs a {MODULE_FILE} declaring func main",
-            project.manifest.name,
-            entry_path.to_string_lossy(),
+            "project '{}': entry file not found: '{shown}'",
+            project.manifest.name
         ));
     }
 
-    Ok((entry_path, AxolImportScope::Project { root }))
+    match (fs::canonicalize(dir), fs::canonicalize(&file)) {
+        (Ok(root), Ok(entry)) => Ok((
+            root.join(file_name),
+            AxolImportScope::Project { root, entry },
+        )),
+
+        (Err(e), _) | (_, Err(e)) => Err(format!("failed to open '{shown}': {e}")),
+    }
 }
 
 /// The canonical path of a single `.fire` file to run.

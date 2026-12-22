@@ -3,10 +3,13 @@
 //! ```toml
 //! name = "hello"
 //! version = "0.1.0"
-//! entry = "src"        # optional, "src" by default
+//! entry = "src/main.fire"   # optional, this by default
 //! ```
 //!
-//! The program starts at `<entry>/mod.fire`, which declares `func main`.
+//! The program starts at the entry file, which declares `func main`. The
+//! folder holding it is the root of `/...` imports. A `mod.fire` in that
+//! folder is something else, and optional: what the project exports as a
+//! library.
 //! The manifest is read by a small parser of `key = "string"` lines: the
 //! fields are few and the project depends on no TOML crate.
 
@@ -16,10 +19,13 @@ use std::path::{Component, Path, PathBuf};
 /// The manifest's file name.
 pub const MANIFEST: &str = "axol.toml";
 
-/// The file every importable folder (and the entry) holds.
+/// The file every importable folder holds: what the folder exports.
 pub const MODULE_FILE: &str = "mod.fire";
 
-const DEFAULT_ENTRY: &str = "src";
+const DEFAULT_ENTRY: &str = "src/main.fire";
+
+/// The entry's usual name, suggested when `entry` names a folder.
+const ENTRY_FILE_NAME: &str = "main.fire";
 
 /// A project found on disk.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,23 +40,19 @@ pub struct AxolProject {
 pub struct AxolManifest {
     pub name: String,
     pub version: String,
-    /// The entry folder, relative to the root.
+    /// The entry file, relative to the root.
     pub entry: String,
 }
 
 impl AxolProject {
-    /// The entry folder: the root of `/...` imports.
-    pub fn entry_dir(&self) -> PathBuf {
-        self.root.join(&self.manifest.entry)
-    }
-
-    /// The file the program starts from: `<entry>/mod.fire`.
+    /// The file the program starts from.
     pub fn entry_file(&self) -> PathBuf {
-        self.entry_dir().join(MODULE_FILE)
+        self.root.join(&self.manifest.entry)
     }
 }
 
-/// Parses the text of an `axol.toml`.
+/// Parses the text of an `axol.toml`. The `entry` is not checked here:
+/// `load_project` does it, since it depends on the project's files.
 pub fn parse_manifest(text: &str) -> Result<AxolManifest, String> {
     let mut name = None;
     let mut version = None;
@@ -116,11 +118,6 @@ pub fn parse_manifest(text: &str) -> Result<AxolManifest, String> {
 
     let entry = entry.unwrap_or_else(|| DEFAULT_ENTRY.to_string());
 
-    match check_entry(&entry) {
-        Ok(()) => {}
-        Err(problem) => return Err(problem),
-    }
-
     Ok(AxolManifest {
         name,
         version,
@@ -175,24 +172,49 @@ fn parse_string(value: &str) -> Option<String> {
     Some(out)
 }
 
-/// The entry is a relative folder inside the project.
-fn check_entry(entry: &str) -> Result<(), String> {
+/// The entry is a `.fire` file inside the project (`root`), but not a
+/// `mod.fire`. It may not exist: only running the project needs it.
+fn check_entry(root: &Path, entry: &str) -> Result<(), String> {
     let path = Path::new(entry);
 
     if entry.is_empty() {
-        return Err("'entry' must not be empty".to_string());
+        return Err("entry must not be empty".to_string());
     }
+
+    let outside = || format!("entry must be a file inside the project, got \"{entry}\"");
 
     let inside = path
         .components()
         .all(|component| matches!(component, Component::Normal(_) | Component::CurDir));
 
-    if inside {
-        Ok(())
-    } else {
-        Err(format!(
-            "'entry' must be a folder inside the project, got '{entry}'"
-        ))
+    if !inside {
+        return Err(outside());
+    }
+
+    let file = root.join(path);
+
+    if file.is_dir() {
+        return Err(format!(
+            "entry must be a file, e.g. \"{}\" (\"{entry}\" is a folder)",
+            path.join(ENTRY_FILE_NAME).to_string_lossy()
+        ));
+    }
+
+    if !entry.ends_with(".fire") {
+        return Err(format!("entry must end in .fire, got \"{entry}\""));
+    }
+
+    if path.file_name().is_some_and(|name| name == MODULE_FILE) {
+        return Err(format!(
+            "entry can't be a {MODULE_FILE}, got \"{entry}\": {MODULE_FILE} is what a folder exports; the program starts in another file, e.g. \"{}\"",
+            path.with_file_name(ENTRY_FILE_NAME).to_string_lossy()
+        ));
+    }
+
+    // A symbolic link may still lead out of the project.
+    match (fs::canonicalize(root), fs::canonicalize(&file)) {
+        (Ok(root), Ok(file)) if !file.starts_with(&root) => Err(outside()),
+        _ => Ok(()),
     }
 }
 
@@ -211,16 +233,21 @@ pub fn load_project(root: &Path) -> Result<AxolProject, String> {
         }
     };
 
-    match parse_manifest(&text) {
-        Ok(manifest) => Ok(AxolProject {
+    let invalid =
+        |problem: String| format!("invalid '{}': {problem}", manifest_path.to_string_lossy());
+
+    let manifest = match parse_manifest(&text) {
+        Ok(manifest) => manifest,
+        Err(problem) => return Err(invalid(problem)),
+    };
+
+    match check_entry(root, &manifest.entry) {
+        Ok(()) => Ok(AxolProject {
             root: root.to_path_buf(),
             manifest,
         }),
 
-        Err(problem) => Err(format!(
-            "invalid '{}': {problem}",
-            manifest_path.to_string_lossy()
-        )),
+        Err(problem) => Err(invalid(problem)),
     }
 }
 
@@ -244,7 +271,7 @@ pub fn find_project(start: &Path) -> Result<AxolProject, String> {
 }
 
 /// Creates the project `name` in `parent`: `name/axol.toml` and
-/// `name/src/mod.fire` with a `main` that prints `Hello, world!`. Returns
+/// `name/src/main.fire` with a `main` that prints `Hello, world!`. Returns
 /// the project's folder.
 pub fn create_project(parent: &Path, name: &str) -> Result<PathBuf, String> {
     let valid = !name.is_empty()
@@ -268,11 +295,9 @@ pub fn create_project(parent: &Path, name: &str) -> Result<PathBuf, String> {
     let manifest = format!("name = \"{name}\"\nversion = \"0.1.0\"\nentry = \"{DEFAULT_ENTRY}\"\n");
     let main = "import(\"io\") as io;\n\nfunc main() {\n    io:println(\"Hello, world!\");\n}\n";
 
-    let src = root.join(DEFAULT_ENTRY);
-
-    let result = fs::create_dir_all(&src)
+    let result = fs::create_dir_all(root.join("src"))
         .and_then(|()| fs::write(root.join(MANIFEST), manifest))
-        .and_then(|()| fs::write(src.join(MODULE_FILE), main));
+        .and_then(|()| fs::write(root.join(DEFAULT_ENTRY), main));
 
     match result {
         Ok(()) => Ok(root),
@@ -290,7 +315,7 @@ mod tests {
     #[test]
     fn parses_a_manifest() {
         let manifest = parse_manifest(
-            "# a project\nname = \"hello\"  # its name\nversion = \"0.1.0\"\n\nentry = \"app\"\n",
+            "# a project\nname = \"hello\"  # its name\nversion = \"0.1.0\"\n\nentry = \"app/start.fire\"\n",
         )
         .unwrap();
 
@@ -299,16 +324,16 @@ mod tests {
             AxolManifest {
                 name: "hello".into(),
                 version: "0.1.0".into(),
-                entry: "app".into(),
+                entry: "app/start.fire".into(),
             }
         );
     }
 
     #[test]
-    fn entry_defaults_to_src() {
+    fn entry_defaults_to_src_main() {
         let manifest = parse_manifest("name = \"a\"\nversion = \"1\"\n").unwrap();
 
-        assert_eq!(manifest.entry, "src");
+        assert_eq!(manifest.entry, "src/main.fire");
     }
 
     #[test]
@@ -326,10 +351,6 @@ mod tests {
             ),
             ("name = \"a\"\nname = \"b\"", "'name' is set twice"),
             ("[package]", "expected 'key = \"value\"'"),
-            (
-                "name = \"a\"\nversion = \"1\"\nentry = \"../x\"",
-                "must be a folder inside the project",
-            ),
         ];
 
         for (text, expected) in cases {
