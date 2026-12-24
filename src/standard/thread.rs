@@ -5,6 +5,9 @@
 //! interleaves every active thread. When the program's `main` returns, the
 //! threads still running are abandoned.
 //!
+//! Threads are independent: one that fails does not affect the others. Its
+//! error is only seen by who asks for its result, with `join` or `get`.
+//!
 //! Module functions: `threads:spawn(f, args...)`, `threads:yield()`,
 //! `threads:sleep(ms)`.
 //!
@@ -310,11 +313,12 @@ fn is_finished(ctx: &mut FireNativeFunctionCallContext) -> Result<FireBindedCell
     }
 }
 
-/// `t.join()`: waits for the thread.
+/// `t.join()`: waits until the thread is done and returns its value, or
+/// raises its error. A cancelled thread has no value: `nil`.
 ///
-/// If the thread already has a result, `join` returns its value (or raises
-/// its error). Otherwise the current thread waits until `t` is done and
-/// `join` returns `nil`: read the value afterwards with `t.get()`.
+/// While the thread is not done, `wait_for_thread` makes Fire call `join`
+/// again later, so nothing before it may have an effect that can't be
+/// repeated.
 fn join(ctx: &mut FireNativeFunctionCallContext) -> Result<FireBindedCell, FireError> {
     let ptr = match receiver(ctx, "join") {
         Ok(ptr) => ptr,
@@ -325,26 +329,58 @@ fn join(ctx: &mut FireNativeFunctionCallContext) -> Result<FireBindedCell, FireE
         Ok(thread) => match &thread.result {
             FireThreadResult::Returned(value) => return Ok(value.clone()),
             FireThreadResult::Failed(e) => return Err((**e).clone()),
-
-            FireThreadResult::Pending => {
-                // A cancelled thread has no result and never gets one.
-                if is_done(&thread.state) {
-                    return nil();
-                }
-            }
+            FireThreadResult::Pending if is_done(&thread.state) => return nil(),
+            FireThreadResult::Pending => {}
         },
 
         Err(e) => return Err(e),
     }
 
-    match ctx.set_current_thread_state(FireThreadState::Waiting(ptr)) {
-        Ok(()) => {}
+    let current = ctx.thread();
+
+    if ptr == current {
+        return Err(fail(
+            "join() called by a thread on itself: it would wait forever",
+        ));
+    }
+
+    // Fire refuses this too, but does not know what the program called.
+    match thread_ref(ctx, current) {
+        Ok(thread) if !thread.native_call_floors.is_empty() => {
+            return Err(fail(
+                "join() can't wait inside a function called by a method, such as v.transform(f): no other thread runs until the method returns",
+            ));
+        }
+
+        Ok(_) => {}
         Err(e) => return Err(e),
     }
 
-    match ctx.yield_now() {
+    schedule(ctx, ptr);
+
+    match ctx.wait_for_thread(ptr) {
+        // Ignored: `join` is called again.
         Ok(()) => nil(),
         Err(e) => Err(e),
+    }
+}
+
+/// Makes sure the scheduler runs a thread, and the ones it waits for. While
+/// the initializers of an imported module run, Fire only schedules the
+/// threads they start, and forgets those when they end: joining a thread
+/// from the other side would wait forever.
+fn schedule(ctx: &mut FireNativeFunctionCallContext, ptr: FireHeapPtr) {
+    let mut next = Some(ptr);
+
+    while let Some(ptr) = next {
+        if !ctx.env_mut().active_threads_mut().insert(ptr) {
+            return;
+        }
+
+        next = match thread_ref(ctx, ptr).map(|thread| &thread.state) {
+            Ok(FireThreadState::Waiting(target)) => Some(*target),
+            _ => None,
+        };
     }
 }
 

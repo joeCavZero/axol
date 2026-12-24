@@ -130,8 +130,9 @@ v.sort_by(func(a, b, desc) {                                 // f(a, b, extras..
   whatever `f` did to it, and fails if `f` froze it.
 - An error inside `f` is an error of the method: `try v.filter(f) else []`
   catches it. If `f` fails in `sort_by`, `v` stays as it was.
-- `f` runs to its end before anything else: `threads:yield()`,
-  `threads:sleep()` and `t.join()` do not wait inside it.
+- `f` runs to its end before anything else: `threads:yield()` and
+  `threads:sleep()` do not wait inside it, and `t.join()` is an error if `t`
+  is not done yet.
 - At most 100 of these calls can be waiting for each other (a function that
   calls `v.filter(...)` inside another `filter`, and so on); beyond that it is
   an error.
@@ -208,4 +209,4 @@ name declared.
 ## `thread`
 
 `pause()`, `resume()`, `cancel()`, `state()`, `is_finished()`, `join()` and
-`get(default)`: see [`threads`](../src/standard/thread.rs).
+`get(default)`: see [`threads`](std/threads.md).

@@ -56,20 +56,181 @@ fn spawn_accepts_native_functions() {
 }
 
 #[test]
-fn join_returns_the_value_or_waits() {
+fn join_waits_and_returns_the_value() {
     assert_program_prints(
         "threads-join",
         &format!(
-            "{WAIT}\nfunc slow() {{ threads:sleep(20); return 7; }}\nfunc fast() {{ return 1; }}"
+            "{WAIT}\nfunc slow() {{ threads:sleep(20); return 7; }}\nfunc fast() {{ return 1; }}\nfunc nothing() {{}}"
         ),
         r#"var done = threads:spawn(fast);
 wait(done);
 io:println(done.join());
 var pending = threads:spawn(slow);
-var joined = pending.join();
-io:println(joined, pending.get(), pending.state());"#,
-        "1\nnil 7 finished\n",
+io:println(pending.join(), pending.get(), pending.state());
+io:println(pending.join());
+io:println(try threads:spawn(slow).join() else 0);
+io:println(threads:spawn(nothing).join());"#,
+        "1\n7 7 finished\n7\n7\nnil\n",
     );
+}
+
+const BAD: &str = "func bad() { threads:sleep(10); throw(\"broken\"); }";
+
+#[test]
+fn join_raises_the_error_of_a_thread_that_was_still_running() {
+    assert_program_fails(
+        "threads-join-fails",
+        BAD,
+        "threads:spawn(bad).join();\nio:println(\"not here\");",
+        "error: broken\n",
+    );
+
+    assert_program_prints(
+        "threads-join-try",
+        BAD,
+        r#"var t = threads:spawn(bad);
+io:println(t.is_finished(), try t.join() else 0, t.state());
+io:println(try t.join());"#,
+        "false 0 failed\nnil\n",
+    );
+}
+
+#[test]
+fn a_failed_thread_does_not_affect_the_others() {
+    assert_program_prints(
+        "threads-independent",
+        &format!("{BAD}\nfunc good() {{ threads:sleep(30); return 5; }}"),
+        "var b = threads:spawn(bad);\nvar g = threads:spawn(good);\nio:println(g.join(), b.state());",
+        "5 failed\n",
+    );
+}
+
+#[test]
+fn join_several_threads_in_sequence() {
+    assert_program_prints(
+        "threads-join-sequence",
+        "func work(n, ms) { threads:sleep(ms); if n == 2 { throw(\"two\"); } return n * 10; }",
+        r#"var all = [];
+// The first ones end last.
+for (var i = 0; i < 5; i += 1) { all.push(threads:spawn(work, i, 25 - i * 5)); }
+var total = 0;
+for (var i = 0; i < 5; i += 1) { total += try all[i].join() else 1; }
+io:println(total);"#,
+        "81\n",
+    );
+}
+
+#[test]
+fn a_thread_can_join_another() {
+    let declarations = format!(
+        "{BAD}\nfunc slow() {{ threads:sleep(10); return 1; }}\nfunc add(t) {{ return t.join() + 1; }}"
+    );
+
+    assert_program_prints(
+        "threads-join-chain",
+        &declarations,
+        r#"var a = threads:spawn(slow);
+var b = threads:spawn(add, a);
+var c = threads:spawn(add, b);
+var other = threads:spawn(add, a);
+io:println(c.join(), other.join());"#,
+        "3 2\n",
+    );
+    assert_program_fails(
+        "threads-join-chain-fails",
+        &declarations,
+        "threads:spawn(add, threads:spawn(add, threads:spawn(bad))).join();",
+        "error: broken\n",
+    );
+}
+
+#[test]
+fn join_a_cancelled_thread_is_nil() {
+    assert_program_prints(
+        "threads-join-cancelled",
+        "func slow() { threads:sleep(5000); return 1; }\nfunc stop(t) { threads:sleep(10); t.cancel(); }",
+        r#"var before = threads:spawn(slow);
+before.cancel();
+io:println(before.join());
+// Cancelled while main waits.
+var during = threads:spawn(slow);
+threads:spawn(stop, during);
+io:println(during.join(), try during.join() else "no error");"#,
+        "nil\nnil nil\n",
+    );
+}
+
+#[test]
+fn a_waiting_thread_can_be_paused_and_resumed() {
+    assert_program_prints(
+        "threads-join-paused",
+        "func slow() { threads:sleep(10); return 1; }\nfunc add(t) { return t.join() + 1; }",
+        r#"var t = threads:spawn(add, threads:spawn(slow));
+threads:sleep(2);
+t.pause();
+t.resume();
+io:println(t.join());"#,
+        "2\n",
+    );
+}
+
+#[test]
+fn join_where_it_can_not_wait_is_an_error() {
+    const OWN: &str = "var me = nil;\nfunc own() { return me.join(); }";
+
+    assert_program_fails(
+        "threads-join-itself",
+        OWN,
+        "me = threads:spawn(own);\nme.join();",
+        "error: join() called by a thread on itself: it would wait forever\n",
+    );
+    assert_program_prints(
+        "threads-join-itself-try",
+        "var me = nil;\nfunc own() { return try me.join() else 3; }",
+        "me = threads:spawn(own);\nio:println(me.join());",
+        "3\n",
+    );
+
+    let declarations =
+        "func slow() { threads:sleep(10); return 4; }\nfunc wait_for(t) { return t.join(); }";
+
+    assert_program_fails(
+        "threads-join-callback",
+        declarations,
+        "[threads:spawn(slow)].transform(wait_for);",
+        "error: join() can't wait inside a function called by a method, such as v.transform(f)",
+    );
+    // It has nothing to wait for once the thread is done, and the failure
+    // does not disturb the thread that called it.
+    assert_program_prints(
+        "threads-join-callback-done",
+        declarations,
+        r#"var t = threads:spawn(slow);
+io:println(try [t].transform(wait_for) else "error");
+io:println(t.join());
+io:println([t].transform(wait_for));"#,
+        "error\n4\n[4]\n",
+    );
+}
+
+/// Fire only schedules a module's threads while its initializers run.
+#[test]
+fn join_a_thread_started_by_an_imported_module() {
+    let out = project_ok(
+        "threads-join-module",
+        &[
+            (
+                "src/m.fire",
+                "import(\"threads\") as _t;\nfunc slow() { _t:sleep(5); return 3; }\nfunc _add(t) { return t.join() + 1; }\nvar inside = _t:spawn(slow).join();\nvar first = _t:spawn(slow);\nvar second = _t:spawn(_add, first);\n",
+            ),
+            (
+                "src/main.fire",
+                "import(\"io\") as io;\nimport(\"/m\") as m;\nfunc main() { io:println(m:inside, m:second.join(), m:first.join()); }\n",
+            ),
+        ],
+    );
+
+    assert_eq!(out, "3 4 3\n");
 }
 
 #[test]
@@ -171,7 +332,7 @@ fn failed_thread_reports_its_error_on_get() {
     assert_program_fails(
         "threads-failed-join",
         &declarations,
-        "var t = threads:spawn(bad);\nt.join();\nt.join();",
+        "var t = threads:spawn(bad);\nt.join();",
         "division by zero",
     );
 }
@@ -268,8 +429,7 @@ func main() {
         i -= 1;
         var t = all[1];
         all = all[0];
-        t.join();
-        total += t.get();
+        total += t.join();
     }
 
     // 2 * (0 + 1 + ... + 199)

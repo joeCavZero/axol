@@ -22,7 +22,7 @@ functions.
 | Module                    | What it does                                                          |
 |---------------------------|-----------------------------------------------------------------------|
 | [`io`](../../src/standard/io.rs) | standard input and output                                      |
-| [`threads`](../../src/standard/thread.rs) | green threads: `spawn`, `yield`, `sleep`                |
+| [`threads`](threads.md)   | green threads: `spawn`, `yield`, `sleep`, and `t.join()`              |
 | [`math`](math.md)         | float functions, `abs`/`min`/`max`/`clamp`, `gcd`/`lcm`, constants    |
 | [`strings`](strings.md)   | text from any value, `from(value)`, and from bytes                    |
 | [`random`](random.md)     | seedable pseudo-random numbers (not cryptographic)                    |
@@ -90,7 +90,8 @@ error: negative age
 
 It is an error like any other: it goes up through every call, including
 constructors, methods such as `v.transform(f)` and imported modules, until a
-`try` catches it. In a thread, it comes out of `t.get()`. `try ... else` does
+`try` catches it. In a thread, it comes out
+of [`t.join()` and `t.get()`](threads.md#when-a-thread-fails). `try ... else` does
 not give the value that was thrown.
 
 Anything else, `nil` included, is an error of `throw` itself:
@@ -105,6 +106,24 @@ was involved, ends with the system's message:
 fs:read() failed to read 'a.txt': No such file or directory (os error 2)
 math:sqrt() expected f32 or f64 as argument 1, got int: use 'x as f64'
 ```
+
+Under it, the stack trace lists the calls in progress, the innermost first. A
+call that repeats (recursion) is shown once, with the count, and only the 50
+innermost calls are known:
+
+```text
+error: stack overflow: too many calls are waiting to return
+ --> prog.fire:1:20
+  |
+1 | func f(n) { return f(n + 1); }
+  |                    ^
+  |
+  = stack trace:
+      in f at prog.fire:1:20 (50 times)
+```
+
+A thread can have 10 thousand calls waiting to return. One more is this error,
+which a `try` catches like any other.
 
 A method of a handle names its type: `fs:File.read_line() called on a closed file`.
 

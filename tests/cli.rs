@@ -1240,7 +1240,7 @@ fn errors_across_a_native_call_show_a_stack_trace() {
         "error-trace",
         &[(
             "src/main.fire",
-            "import(\"io\") as io;\nimport(\"threads\") as threads;\n\nfunc work() {\n    return [1][5];\n}\n\nfunc main() {\n    var t = threads:spawn(work);\n    t.join();\n    io:println(t.get());\n}\n",
+            "import(\"io\") as io;\nimport(\"threads\") as threads;\n\nfunc work() {\n    return [1][5];\n}\n\nfunc main() {\n    var t = threads:spawn(work);\n    t.join();\n}\n",
         )],
     );
 
@@ -1255,6 +1255,103 @@ fn errors_across_a_native_call_show_a_stack_trace() {
     assert!(
         error.contains("      in main at src/main.fire:10:"),
         "{error}"
+    );
+}
+
+/// Runs `source` as `main.fire` in its own folder; returns stderr.
+fn single_file_err(name: &str, source: &str) -> String {
+    let dir = temp_dir(name);
+    write_file(&dir, "main.fire", source);
+
+    let output = run_axol(&["run", "main.fire"], &dir);
+    assert_failure(&output);
+
+    stderr(&output)
+}
+
+#[test]
+fn the_stack_trace_has_every_call() {
+    assert_eq!(
+        single_file_err(
+            "error-calls",
+            "func a() {\n    throw(\"x\");\n}\nfunc b() {\n    a();\n}\nfunc main() {\n    b();\n}\n",
+        ),
+        "\
+error: x
+ --> main.fire:2:5
+  |
+2 |     throw(\"x\");
+  |     ^
+  |
+  = stack trace:
+      in a at main.fire:2:5
+      in b at main.fire:5:5
+      in main at main.fire:8:5
+"
+    );
+}
+
+#[test]
+fn a_repeated_call_is_shown_once_with_its_count() {
+    let trace = |name: &str, source: &str| {
+        let error = single_file_err(name, source);
+        let (_, trace) = error.split_once("= stack trace:\n").expect(&error);
+
+        trace.to_string()
+    };
+
+    // f(3), f(2), f(1) call the next one; f(0) fails.
+    assert_eq!(
+        trace(
+            "error-recursion",
+            "func f(n) {\n    if n == 0 { throw(\"end\"); }\n    f(n - 1);\n}\nfunc main() { f(3); }\n",
+        ),
+        "      in f at main.fire:2:17\n      in f at main.fire:3:5 (3 times)\n      in main at main.fire:5:15\n"
+    );
+
+    // Through a method that calls its function.
+    assert_eq!(
+        trace(
+            "error-recursion-method",
+            "func f(n) {\n    if n == 0 { throw(\"end\"); }\n    [n - 1].transform(f);\n}\nfunc main() { f(3); }\n",
+        ),
+        "      in f at main.fire:2:17\n      in f at main.fire:3:5 (3 times)\n      in main at main.fire:5:15\n"
+    );
+
+    // Two functions that call each other.
+    assert_eq!(
+        trace(
+            "error-recursion-mutual",
+            "func a(n) {\n    b(n);\n}\nfunc b(n) {\n    if n == 0 { throw(\"end\"); }\n    a(n - 1);\n}\nfunc main() { a(3); }\n",
+        ),
+        "      in b at main.fire:5:17\n      in a at main.fire:2:5 (4 times)\n      in b at main.fire:6:5 (3 times)\n      in main at main.fire:8:15\n"
+    );
+}
+
+#[test]
+fn endless_recursion_is_an_error() {
+    let source = "func f(n) { return f(n + 1); }\nfunc main() { f(0); }\n";
+
+    assert_eq!(
+        single_file_err("error-overflow", source),
+        "\
+error: stack overflow: too many calls are waiting to return
+ --> main.fire:1:20
+  |
+1 | func f(n) { return f(n + 1); }
+  |                    ^
+  |
+  = stack trace:
+      in f at main.fire:1:20 (50 times)
+"
+    );
+
+    assert_eq!(
+        run_ok(
+            "error-overflow-try",
+            "import(\"io\") as io;\nfunc f(n) { return f(n + 1); }\nfunc main() { io:println(try f(0) else \"caught\"); }\n",
+        ),
+        "caught\n"
     );
 }
 

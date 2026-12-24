@@ -12,10 +12,14 @@
 //!       in main at src/main.fire:2:22
 //! ```
 //!
+//! A call that appears several times (recursion) is shown once, with the
+//! count: `in f at src/main.fire:1:20 (50 times)`. Fire only gives the 50
+//! innermost calls.
+//!
 //! Compile errors come from Fire's diagnostics (message, detail, position);
 //! runtime errors are unwrapped down to their cause. Paths are relative to
 //! the project root, or to the current folder for a single file. The stack
-//! trace is shown only when there is more than one frame.
+//! trace is shown only when there is more than one call.
 
 use std::{
     cell::RefCell,
@@ -191,6 +195,22 @@ pub fn format_fire_errors_with_env(
     blocks.join("\n\n")
 }
 
+/// A position around an error.
+#[derive(Clone)]
+struct Around {
+    position: FirePosition,
+
+    /// The call in progress there, as opposed to the instruction that failed.
+    /// A native function that fails gives both, for a single call.
+    is_call: bool,
+}
+
+/// A line of the stack trace.
+struct Frame {
+    position: FirePosition,
+    times: usize,
+}
+
 /// One error to show.
 struct Report {
     message: String,
@@ -198,7 +218,8 @@ struct Report {
     detail: Option<String>,
     position: Option<FirePosition>,
     /// Where each active call was, innermost first; the first is `position`.
-    frames: Vec<FirePosition>,
+    /// Each position appears once.
+    frames: Vec<Frame>,
     /// A compile error in an imported module: `frames` are the imports that
     /// loaded it, not calls.
     compile: bool,
@@ -209,28 +230,50 @@ impl Report {
         message: String,
         detail: Option<String>,
         position: Option<FirePosition>,
-        chain: &[FirePosition],
+        chain: &[Around],
     ) -> Self {
-        let mut frames: Vec<FirePosition> = Vec::new();
+        let mut frames: Vec<Frame> = Vec::new();
 
-        let positions = position.iter().chain(chain.iter().rev());
+        let own = position.iter().map(|position| Around {
+            position: position.clone(),
+            is_call: false,
+        });
 
-        for position in positions {
+        let mut inner: Option<Around> = None;
+
+        for around in own.chain(chain.iter().rev().cloned()) {
+            let position = &around.position;
+
             // Native frames without a call position come as line 0.
             if position.line == 0 {
                 continue;
             }
 
-            if frames.last().is_some_and(|last| last.equals(position)) {
-                continue;
+            // The same call again, not one more.
+            let repeated = inner
+                .as_ref()
+                .is_some_and(|inner| !inner.is_call && inner.position.equals(position));
+
+            if !repeated {
+                match frames
+                    .iter_mut()
+                    .find(|frame| frame.position.equals(position))
+                {
+                    Some(frame) => frame.times += 1,
+
+                    None => frames.push(Frame {
+                        position: position.clone(),
+                        times: 1,
+                    }),
+                }
             }
 
-            frames.push(position.clone());
+            inner = Some(around);
         }
 
         let position = match position {
             Some(position) => Some(position),
-            None => frames.first().cloned(),
+            None => frames.first().map(|frame| frame.position.clone()),
         };
 
         let detail = detail.filter(|detail| *detail != message && !detail.is_empty());
@@ -257,7 +300,7 @@ impl Report {
 
 /// Walks `error` down to its causes. `chain` holds the positions of the
 /// calls around the current error, outermost first.
-fn collect(error: &FireError, chain: &mut Vec<FirePosition>, env: &FireEnv, out: &mut Vec<Report>) {
+fn collect(error: &FireError, chain: &mut Vec<Around>, env: &FireEnv, out: &mut Vec<Report>) {
     match error {
         FireError::Diagnostic(diagnostic) => out.push(diagnostic_report(diagnostic, chain)),
 
@@ -268,7 +311,11 @@ fn collect(error: &FireError, chain: &mut Vec<FirePosition>, env: &FireEnv, out:
         }
 
         FireError::PositionedError { error, position } => {
-            chain.push(position.clone());
+            chain.push(Around {
+                position: position.clone(),
+                // Fire wraps the error of an instruction in its calls.
+                is_call: matches!(**error, FireError::PositionedError { .. }),
+            });
             collect(error, chain, env, out);
             chain.pop();
         }
@@ -290,7 +337,10 @@ fn collect(error: &FireError, chain: &mut Vec<FirePosition>, env: &FireEnv, out:
 
             for error in errors {
                 match error {
-                    FireError::Position(position) => chain.push(position.clone()),
+                    FireError::Position(position) => chain.push(Around {
+                        position: position.clone(),
+                        is_call: false,
+                    }),
 
                     _ => {
                         let before = out.len();
@@ -324,7 +374,7 @@ fn collect(error: &FireError, chain: &mut Vec<FirePosition>, env: &FireEnv, out:
     }
 }
 
-fn diagnostic_report(diagnostic: &FireDiagnostic, chain: &[FirePosition]) -> Report {
+fn diagnostic_report(diagnostic: &FireDiagnostic, chain: &[Around]) -> Report {
     let mut report = Report::new(
         diagnostic.message.clone(),
         diagnostic.detail.clone(),
@@ -417,22 +467,22 @@ fn render(report: &Report, sources: &FireErrorSources) -> String {
             lines.push(format!(
                 "{gutter} {} imported from {}",
                 "= note:".blue().bold(),
-                location(frame, sources)
+                location(&frame.position, sources)
             ));
         }
-    } else if report.frames.len() > 1 {
+    } else if report.frames.iter().map(|frame| frame.times).sum::<usize>() > 1 {
         lines.push(format!("{gutter} {bar}"));
         lines.push(format!("{gutter} {} stack trace:", "=".blue().bold()));
 
-        for frame in &report.frames {
-            let function = match sources.file(frame.id) {
+        for Frame { position, times } in &report.frames {
+            let function = match sources.file(position.id) {
                 Some(file) => {
-                    let column = match frame.column {
+                    let column = match position.column {
                         Some(column) => column,
-                        None => file.first_column(frame.line),
+                        None => file.first_column(position.line),
                     };
 
-                    file.function_at(frame.line, column)
+                    file.function_at(position.line, column)
                         .unwrap_or("<top level>")
                         .to_string()
                 }
@@ -440,9 +490,14 @@ fn render(report: &Report, sources: &FireErrorSources) -> String {
                 None => "<top level>".to_string(),
             };
 
+            let count = match times {
+                1 => String::new(),
+                _ => format!(" ({times} times)"),
+            };
+
             lines.push(format!(
-                "{gutter}     in {function} at {}",
-                location(frame, sources)
+                "{gutter}     in {function} at {}{count}",
+                location(position, sources)
             ));
         }
     }
@@ -596,7 +651,9 @@ fn error_message(error: &FireError, env: &FireEnv) -> String {
         FireError::ReturnOutsideFunction => "return outside function".to_string(),
         FireError::MissingReturnValue => "missing return value".to_string(),
         FireError::StackUnderflow => "stack underflow".to_string(),
-        FireError::StackOverflow => "stack overflow".to_string(),
+        FireError::StackOverflow => {
+            "stack overflow: too many calls are waiting to return".to_string()
+        }
         FireError::EmptyStack => "empty stack".to_string(),
         FireError::FrameNotFound => "frame not found".to_string(),
         FireError::EmptyFrameStack => "empty frame stack".to_string(),
