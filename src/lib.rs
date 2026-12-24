@@ -12,3 +12,4 @@ pub mod execute;
 pub mod libraries;
 pub mod project;
 pub mod standard;
+pub mod testing;

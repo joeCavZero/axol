@@ -13,6 +13,9 @@ use crate::libraries::{AxolLibraries, AxolOrigin};
 
 use super::project::{AxolProject, MANIFEST, MODULE_FILE, load_project};
 
+/// The folder of a project's tests, next to its `axol.toml`.
+pub const TESTS_DIR: &str = "tests";
+
 /// A project whose files can be imported.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AxolPackage {
@@ -26,6 +29,9 @@ pub struct AxolPackage {
     /// The entry file, which can't be imported. Canonical, if it exists: a
     /// library may have none.
     pub entry: PathBuf,
+
+    /// The folder of the tests. Canonical, if it exists.
+    pub tests: PathBuf,
 
     pub dependencies: Vec<AxolDependency>,
 }
@@ -45,10 +51,12 @@ impl AxolPackage {
 
         let entry = dir.join(&project.manifest.entry);
         let root = entry.parent().unwrap_or(&dir).to_path_buf();
+        let tests = dir.join(TESTS_DIR);
 
         Ok(Self {
             root: fs::canonicalize(&root).unwrap_or(root),
             entry: fs::canonicalize(&entry).unwrap_or(entry),
+            tests: fs::canonicalize(&tests).unwrap_or(tests),
             dependencies: project.manifest.dependencies.clone(),
             dir,
         })
@@ -67,6 +75,13 @@ impl AxolPackage {
         }
 
         self.check_owner(&file).map(|()| file)
+    }
+
+    /// Whether `file` (canonical) is in `tests/`: it can import the private
+    /// files of any folder, to test them. If the whole program is in there,
+    /// its files are not tests.
+    pub fn is_test(&self, file: &Path) -> bool {
+        file.starts_with(&self.tests) && !self.root.starts_with(&self.tests)
     }
 
     /// Whether `file` (canonical) is one of this package's own.

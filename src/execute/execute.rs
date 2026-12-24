@@ -29,6 +29,9 @@ pub struct AxolRunOptions {
     /// The program's arguments (`axol run a.fire x y` or `axol run -- x y`
     /// give `x`, `y`), read with `os:args()`.
     pub args: Vec<String>,
+
+    /// Whether this is a test of `axol test`, where `process:exit` fails.
+    pub in_test: bool,
 }
 
 /// What files need to be loaded: the std, the libraries and `import`.
@@ -147,29 +150,13 @@ pub fn execute_with_env(
         package,
     };
 
-    let unit = match load_file(&mut fire, &imports, entry, &source) {
+    let unit = match load_and_init(&mut fire, &imports, entry, &source) {
         Ok(unit) => unit,
 
         Err(e) => {
             return Err(format_fire_error_with_env(e, error_sources, &fire));
         }
     };
-
-    let init = match unit.require_init() {
-        Ok(init) => init,
-
-        Err(e) => {
-            return Err(format_fire_error_with_env(e, error_sources, &fire));
-        }
-    };
-
-    match fire.run(init, &unit) {
-        Ok(_) => {}
-
-        Err(e) => {
-            return Err(format_fire_error_with_env(e, error_sources, &fire));
-        }
-    }
 
     if !declares_main(&fire, &unit) {
         return Err(format_message(&format!(
@@ -182,6 +169,30 @@ pub fn execute_with_env(
         Ok(_) => Ok(()),
 
         Err(e) => Err(format_fire_error_with_env(e, error_sources, &fire)),
+    }
+}
+
+/// Loads the source of the file `importer` and runs its init: after it, its
+/// functions can be called.
+pub fn load_and_init(
+    fire: &mut FireEnv,
+    imports: &Rc<AxolImports>,
+    importer: AxolImporter,
+    source: &str,
+) -> Result<FireUnit, FireError> {
+    let unit = match load_file(fire, imports, importer, source) {
+        Ok(unit) => unit,
+        Err(e) => return Err(e),
+    };
+
+    let init = match unit.require_init() {
+        Ok(init) => init,
+        Err(e) => return Err(e),
+    };
+
+    match fire.run(init, &unit) {
+        Ok(_) => Ok(unit),
+        Err(e) => Err(e),
     }
 }
 

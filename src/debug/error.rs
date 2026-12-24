@@ -115,6 +115,15 @@ impl FireErrorSources {
 /// Whether errors written to stderr should be colored: never with
 /// `NO_COLOR`, always with `CLICOLOR_FORCE`, else only on a terminal.
 pub fn stderr_wants_color() -> bool {
+    wants_color(std::io::stderr().is_terminal())
+}
+
+/// `stderr_wants_color`, for what `axol test` writes to stdout.
+pub fn stdout_wants_color() -> bool {
+    wants_color(std::io::stdout().is_terminal())
+}
+
+fn wants_color(is_terminal: bool) -> bool {
     let set = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
 
     if set("NO_COLOR") {
@@ -125,7 +134,7 @@ pub fn stderr_wants_color() -> bool {
         return true;
     }
 
-    std::io::stderr().is_terminal()
+    is_terminal
 }
 
 /// An error that is not a Fire error (a missing file, a bad manifest...),

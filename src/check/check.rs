@@ -6,9 +6,8 @@
 //! What only exists while the program runs is not seen: types, argument
 //! counts, members of modules and imports with a computed path.
 
-use std::collections::HashSet;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use fire::lexer::{FirePositionedToken, FireToken, lex_source};
@@ -19,12 +18,9 @@ use crate::execute::{
     AxolEnvironment, AxolRunOptions, AxolTarget, declares_main, missing_entry, prepare,
     single_file_entry,
 };
-use crate::project::{AxolPackage, AxolProject, MANIFEST, MODULE_FILE};
+use crate::project::{AxolFileSearch, AxolPackage, AxolProject, MODULE_FILE};
 use crate::standard::import::{AxolImporter, AxolImports, find_import, load_file};
 use crate::standard::utils::fail;
-
-/// The project's tests, checked too when the folder exists.
-const TESTS_DIR: &str = "tests";
 
 /// Checks a project or a single file and returns how many files it checked.
 /// The errors of all of them come back together, already formatted.
@@ -206,92 +202,20 @@ fn project_files(
         errors.push(fail(missing_entry(project)));
     }
 
-    let mut search = AxolFileSearch {
-        package: &package,
-        seen: HashSet::new(),
-        files: Vec::new(),
-        errors,
-    };
+    let mut search = AxolFileSearch::new(&package);
 
     if let Some(entry) = &entry {
-        search.seen.insert(package.entry.clone());
-        search.files.push(entry.clone());
+        search.add_entry(entry);
     }
 
-    for dir in [package.root.clone(), package.dir.join(TESTS_DIR)] {
-        // `tests/` may be another project.
-        if dir.is_dir() && (dir == package.root || !dir.join(MANIFEST).is_file()) {
-            search.add_dir(&dir);
-        }
-    }
+    search.add_modules();
+    search.add_tests();
 
-    let mut files = search.files;
-    files.sort();
+    let (files, problems) = search.finish();
+
+    errors.extend(problems.into_iter().map(|problem| fail(problem.message)));
 
     Ok((entry, files, package))
-}
-
-/// Finds the `.fire` files of a package.
-struct AxolFileSearch<'a> {
-    package: &'a AxolPackage,
-
-    /// Files and folders already visited, by canonical path: links may lead
-    /// to the same one twice, or back up.
-    seen: HashSet<PathBuf>,
-    files: Vec<PathBuf>,
-    errors: &'a mut Vec<FireError>,
-}
-
-impl AxolFileSearch<'_> {
-    fn add_dir(&mut self, dir: &Path) {
-        let dir = match fs::canonicalize(dir) {
-            Ok(dir) => dir,
-            Err(e) => return self.unreadable(dir, &e),
-        };
-
-        // What a link shows from outside can't be imported.
-        if !dir.starts_with(&self.package.dir) || !self.seen.insert(dir.clone()) {
-            return;
-        }
-
-        let entries = match fs::read_dir(&dir) {
-            Ok(entries) => entries,
-            Err(e) => return self.unreadable(&dir, &e),
-        };
-
-        for entry in entries.flatten() {
-            let path = entry.path();
-
-            // `is_dir` and `is_file` follow links.
-            if path.is_dir() {
-                let hidden = entry.file_name().to_string_lossy().starts_with('.');
-
-                if !hidden && !path.join(MANIFEST).is_file() {
-                    self.add_dir(&path);
-                }
-            } else if path.is_file() && path.extension().is_some_and(|e| e == "fire") {
-                self.add_file(&path);
-            }
-        }
-    }
-
-    fn add_file(&mut self, file: &Path) {
-        let file = match fs::canonicalize(file) {
-            Ok(file) => file,
-            Err(e) => return self.unreadable(file, &e),
-        };
-
-        if self.package.check_owner(&file).is_ok() && self.seen.insert(file.clone()) {
-            self.files.push(file);
-        }
-    }
-
-    fn unreadable(&mut self, path: &Path, problem: &std::io::Error) {
-        self.errors.push(fail(format!(
-            "failed to read '{}': {problem}",
-            path.to_string_lossy()
-        )));
-    }
 }
 
 #[cfg(test)]

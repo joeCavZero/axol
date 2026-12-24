@@ -32,7 +32,9 @@ struct Types {
     child: FireHeapPtr,
 }
 
-pub fn setup(fire: &mut FireEnv) -> Result<FireUnit, FireError> {
+/// With `in_test`, `process:exit` is an error: it would end the other tests
+/// too.
+pub fn setup(fire: &mut FireEnv, in_test: bool) -> Result<FireUnit, FireError> {
     let mut module = FireUnit::library();
 
     let types = Types {
@@ -40,6 +42,7 @@ pub fn setup(fire: &mut FireEnv) -> Result<FireUnit, FireError> {
         child: new_type(fire, &mut module, "Child", &[ID_FIELD]),
     };
 
+    let exit: AxolNativeFunction = if in_test { exit_in_test } else { exit };
     let functions: [(&str, AxolNativeFunction); 2] = [("pid", pid), ("exit", exit)];
 
     match register_functions(fire, &mut module, &functions) {
@@ -115,6 +118,11 @@ fn exit(ctx: &mut FireNativeFunctionCallContext) -> Result<FireBindedCell, FireE
     let _ = io::stderr().flush();
 
     std::process::exit(code)
+}
+
+/// `process:exit(code)` under `axol test`.
+fn exit_in_test(_: &mut FireNativeFunctionCallContext) -> Result<FireBindedCell, FireError> {
+    Err(fail("process:exit() can't be called in a test"))
 }
 
 // ======================

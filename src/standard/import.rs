@@ -17,8 +17,9 @@
 //!
 //! There are no relative paths: `./` and `..` are errors, and a path never
 //! ends in `.fire`. A file that is not a `mod.fire` can only be imported by
-//! files of its own folder: other folders import the folder. Local imports
-//! need a project: a single file run with `axol run file.fire` can only
+//! files of its own folder: other folders import the folder. The files in the
+//! project's `tests/` are the exception: they can import any of them. Local
+//! imports need a project: a single file run with `axol run file.fire` can only
 //! import the std.
 //!
 //! A module exports every top-level name of its file except those starting
@@ -315,8 +316,10 @@ fn resolve_file(rest: &str, importer: &Path, package: &AxolPackage) -> Result<Pa
                 Err(problem) => return Err(problem),
             };
 
-            // A file other than mod.fire belongs to its folder.
-            if file.parent() != importer.parent()
+            // A file other than mod.fire belongs to its folder; tests can
+            // still reach it.
+            if !package.is_test(importer)
+                && file.parent() != importer.parent()
                 && file.file_name().is_some_and(|name| name != MODULE_FILE)
             {
                 return Err(format!(
@@ -489,6 +492,7 @@ mod tests {
         let package = AxolPackage {
             dir: root.clone(),
             root: root.clone(),
+            tests: root.join("tests"),
             entry,
             dependencies: Vec::new(),
         };
@@ -578,6 +582,40 @@ mod tests {
             error.contains("circle.fire is private to its folder"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn tests_import_private_files() {
+        let (root, package) = project(
+            "tests",
+            &[
+                "main.fire",
+                "util.fire",
+                "shapes/mod.fire",
+                "shapes/circle.fire",
+                "shapes/tests/a.fire",
+                "tests/deep/a.fire",
+            ],
+        );
+        let test = root.join("tests/deep/a.fire");
+
+        for (path, file) in [
+            ("/shapes/circle", "shapes/circle.fire"),
+            ("/util", "util.fire"),
+        ] {
+            assert_eq!(resolve(path, &test, &package), Ok(root.join(file)));
+        }
+
+        let error = resolve("/main", &test, &package).unwrap_err();
+        assert!(
+            error.contains("the entry file can't be imported"),
+            "{error}"
+        );
+
+        // Only the folder next to axol.toml.
+        let other = root.join("shapes/tests/a.fire");
+        let error = resolve("/shapes/circle", &other, &package).unwrap_err();
+        assert!(error.contains("private to its folder"), "{error}");
     }
 
     #[test]

@@ -2,10 +2,13 @@ use std::env;
 use std::path::{Path, PathBuf};
 
 use crate::check::check;
-use crate::debug::error::{format_message, format_warning, stderr_wants_color};
+use crate::debug::error::{format_message, format_warning, stderr_wants_color, stdout_wants_color};
 use crate::execute::*;
 use crate::libraries::{self, AxolAddRequest, AxolReport};
-use crate::project::{create_library, create_project, find_project, is_dependency_name};
+use crate::project::{
+    AxolProject, create_library, create_project, find_project, is_dependency_name,
+};
+use crate::testing::run_tests;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum AxolCLI {
@@ -20,6 +23,11 @@ pub enum AxolCLI {
     /// `axol check <file.fire>` a single file, without running anything.
     Check {
         file: Option<String>,
+    },
+    /// `axol test` runs the tests of the project around the current folder;
+    /// `axol test <name>`, those with `<name>` in `file::function`.
+    Test {
+        filter: Option<String>,
     },
     /// `axol new <name>` creates a project; `axol new --lib <name>`, a
     /// library.
@@ -57,6 +65,8 @@ impl AxolCLI {
 
             Some("check") => parse_check(args),
 
+            Some("test") => parse_test(args),
+
             Some("new") => parse_new(args),
 
             Some("install") if args.len() == 0 => AxolCLI::Install,
@@ -84,7 +94,10 @@ impl AxolCLI {
 
         match self {
             Self::Run { file, args } => {
-                let options = AxolRunOptions { args: args.clone() };
+                let options = AxolRunOptions {
+                    args: args.clone(),
+                    ..AxolRunOptions::default()
+                };
 
                 let target = match find_target("run", file.as_deref()) {
                     Ok(target) => target,
@@ -118,6 +131,37 @@ impl AxolCLI {
                     Ok(count) => {
                         println!("checked {count} files");
                         0
+                    }
+
+                    Err(e) => {
+                        eprintln!("{e}");
+                        1
+                    }
+                }
+            }
+
+            Self::Test { filter } => {
+                let project = match current_project() {
+                    Ok(project) => project,
+
+                    Err(e) => {
+                        eprintln!("{}", format_message(&e));
+                        return 1;
+                    }
+                };
+
+                // Everything about the tests goes to stdout, errors included.
+                colored::control::set_override(stdout_wants_color());
+
+                match run_tests(&project, filter.as_deref()) {
+                    Ok(summary) if summary.total() == 0 => {
+                        println!("no tests found");
+                        0
+                    }
+
+                    Ok(summary) => {
+                        println!("\n{} passed, {} failed", summary.passed, summary.failed);
+                        i32::from(summary.failed > 0)
                     }
 
                     Err(e) => {
@@ -263,17 +307,18 @@ fn find_target(command: &str, file: Option<&str>) -> Result<AxolTarget, String> 
             "'{file}' is not a .fire file: to {command} a project, use 'axol {command}' inside it"
         )),
 
-        None => {
-            let cwd = match env::current_dir() {
-                Ok(cwd) => cwd,
-                Err(e) => return Err(format!("cannot read the current folder: {e}")),
-            };
+        None => match current_project() {
+            Ok(project) => Ok(AxolTarget::Project(project)),
+            Err(e) => Err(e),
+        },
+    }
+}
 
-            match find_project(&cwd) {
-                Ok(project) => Ok(AxolTarget::Project(project)),
-                Err(e) => Err(e),
-            }
-        }
+/// The project found from the current folder upwards.
+fn current_project() -> Result<AxolProject, String> {
+    match env::current_dir() {
+        Ok(cwd) => find_project(&cwd),
+        Err(e) => Err(format!("cannot read the current folder: {e}")),
     }
 }
 
@@ -312,6 +357,19 @@ fn parse_check(mut args: impl Iterator<Item = String>) -> AxolCLI {
         (None, _) => AxolCLI::Check { file: None },
 
         (Some(file), None) if !file.starts_with('-') => AxolCLI::Check { file: Some(file) },
+
+        _ => AxolCLI::Help,
+    }
+}
+
+/// Parses the arguments after `test`: at most one name.
+fn parse_test(mut args: impl Iterator<Item = String>) -> AxolCLI {
+    match (args.next(), args.next()) {
+        (None, _) => AxolCLI::Test { filter: None },
+
+        (Some(filter), None) if !filter.starts_with('-') => AxolCLI::Test {
+            filter: Some(filter),
+        },
 
         _ => AxolCLI::Help,
     }
@@ -421,6 +479,12 @@ COMMANDS:
                                   program runs: types, argument counts and
                                   members a module does not have
     check <file.fire>             Check a single file
+    test                          Run the project's tests: the functions in
+                                  tests/ whose name starts with test_. A test
+                                  fails if an error leaves it
+    test <name>                   Run the tests with <name> in
+                                  file::function, such as
+                                  tests/geometry.fire::test_square
     install                       Install the libraries of [dependencies] in
                                   .axol/, at the commits of axol.lock, and
                                   remove the ones no longer used
@@ -478,6 +542,19 @@ mod tests {
         );
         assert_eq!(parse(&["check", "a.fire", "b.fire"]), AxolCLI::Help);
         assert_eq!(parse(&["check", "--all"]), AxolCLI::Help);
+    }
+
+    #[test]
+    fn parses_test() {
+        assert_eq!(parse(&["test"]), AxolCLI::Test { filter: None });
+        assert_eq!(
+            parse(&["test", "square"]),
+            AxolCLI::Test {
+                filter: Some("square".into())
+            }
+        );
+        assert_eq!(parse(&["test", "a", "b"]), AxolCLI::Help);
+        assert_eq!(parse(&["test", "--all"]), AxolCLI::Help);
     }
 
     #[test]

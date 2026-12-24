@@ -1,0 +1,23 @@
+// Run with `axol test` from the library's folder. The projects that use the
+// library never run its tests.
+
+// `/` is what the library exports: what others get with import("@vec2").
+import("/") as vec2;
+
+// Private to the library, but its own tests can import it.
+import("/format") as format;
+
+func test_add() {
+    var sum = vec2:add(vec2:Vec2(1, 2), vec2:Vec2(3, 4));
+
+    if sum.x != 4 { throw("wrong x"); }
+    if sum.y != 6 { throw("wrong y"); }
+}
+
+func test_length_squared() {
+    if vec2:length_squared(vec2:Vec2(3, 4)) != 25 { throw("expected 25"); }
+}
+
+func test_format() {
+    if format:pair(1, 2) != "(1, 2)" { throw("got " .. format:pair(1, 2)); }
+}

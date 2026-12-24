@@ -21,14 +21,13 @@ pub fn setup(
 ) -> Result<AxolStandardRegistry, FireError> {
     let mut registry = HashMap::new();
 
-    let modules: [(&str, AxolModuleSetup); 11] = [
+    let modules: [(&str, AxolModuleSetup); 10] = [
         ("io", io::setup),
         ("threads", thread::setup),
         ("math", math::setup),
         ("strings", strings::setup),
         ("random", random::setup),
         ("time", time::setup),
-        ("process", process::setup),
         ("path", path::setup),
         ("fs", fs::setup),
         ("net", net::setup),
@@ -52,6 +51,17 @@ pub fn setup(
         Ok(module) => {
             pin_globals(fire, &module);
             registry.insert("os".to_string(), module);
+        }
+
+        Err(e) => {
+            return Err(e);
+        }
+    }
+
+    match process::setup(fire, options.in_test) {
+        Ok(module) => {
+            pin_globals(fire, &module);
+            registry.insert("process".to_string(), module);
         }
 
         Err(e) => {

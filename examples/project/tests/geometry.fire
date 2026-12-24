@@ -1,0 +1,21 @@
+// Run with `axol test`. Each `func test_...` is a test: it fails if an error
+// leaves it.
+import("/geometry") as geometry;
+
+// Private to geometry/, but the project's tests can import it.
+import("/geometry/rectangle") as rectangle;
+
+// Not a test: a helper.
+func expect(value, expected) {
+    if value != expected {
+        throw("expected " .. (expected as string) .. ", got " .. (value as string));
+    }
+}
+
+func test_square() {
+    expect(geometry:square_area(3), 9);
+}
+
+func test_rectangle() {
+    expect(rectangle:area(2, 5), 10);
+}

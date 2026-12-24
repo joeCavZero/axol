@@ -63,6 +63,11 @@ when the code runs, so `axol check` does not see them:
 An import right after `try`, as in `try import("@extra") else nil`, is not
 checked either: the program is ready for it to fail.
 
+## Tests
+
+`axol test` runs the tests in `tests/`, next to `axol.toml`: see
+[testing.md](testing.md). `axol run` ignores that folder.
+
 ## main.fire and mod.fire
 
 Two file names have a role in a project:
@@ -174,6 +179,7 @@ Paths are checked before anything is loaded:
 - A file that is not a `mod.fire` (`"/a/x"` resolving to `a/x.fire`) can only
   be imported from its own folder. From elsewhere it fails with
   `x.fire is private to its folder '...'`: import the folder instead.
+  Only the project's [tests](testing.md#imports) can import it from elsewhere.
   An `import` inside a function counts as coming from the file it is written
   in, whichever file calls the function.
 
