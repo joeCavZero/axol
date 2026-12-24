@@ -8,7 +8,7 @@ use fire::prelude::*;
 
 use crate::debug::error::{FireErrorSources, format_fire_error_with_env, format_message};
 use crate::project::{AxolProject, MODULE_FILE};
-use crate::standard::import::{self, AxolImportCache, AxolImportScope};
+use crate::standard::import::{self, AxolImportScope, AxolImports};
 use crate::standard::standard;
 
 /// What `axol run` runs. Either way the entry file only holds declarations:
@@ -66,7 +66,7 @@ pub fn execute_with_env(
         },
     };
 
-    let mut core = FireUnit::library();
+    let mut base_unit = FireUnit::library();
     let error_sources = FireErrorSources::new();
     error_sources.insert_path(0, &entry_path);
 
@@ -74,7 +74,7 @@ pub fn execute_with_env(
         error_sources.set_base(base);
     }
 
-    let std_registry = match standard::setup(&mut fire, &mut core, options) {
+    let std_registry = match standard::setup(&mut fire, &mut base_unit, options) {
         Ok(std_registry) => std_registry,
 
         Err(e) => {
@@ -82,23 +82,21 @@ pub fn execute_with_env(
         }
     };
 
-    let import_cache: AxolImportCache = Rc::new(RefCell::new(HashMap::new()));
-
-    match import::setup(
-        &mut fire,
-        &mut core,
+    let imports = Rc::new(AxolImports {
+        base: base_unit,
         std_registry,
-        import_cache,
-        error_sources.clone(),
-        entry_path.clone(),
+        cache: RefCell::new(HashMap::new()),
+        error_sources: error_sources.clone(),
         scope,
-    ) {
-        Ok(()) => {}
+    });
+
+    let prelude = match import::prelude_for(&mut fire, &imports, entry_path.clone()) {
+        Ok(prelude) => prelude,
 
         Err(e) => {
             return Err(format_fire_error_with_env(e, &error_sources, &fire));
         }
-    }
+    };
 
     let source = match fs::read_to_string(&entry_path) {
         Ok(source) => source,
@@ -111,7 +109,7 @@ pub fn execute_with_env(
         }
     };
 
-    let unit = match fire.load_program_from_source_using(&source, &core, 0) {
+    let unit = match fire.load_program_from_source_using(&source, &prelude, 0) {
         Ok(unit) => unit,
 
         Err(e) => {

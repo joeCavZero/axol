@@ -12,7 +12,8 @@ type AxolModuleSetup = fn(&mut FireEnv) -> Result<FireUnit, FireError>;
 
 /// Builds the std modules and registers the ecosystem's native globals (the
 /// `is` and `impls` operations) and hooks (constructors, see `customs`) in
-/// `unit`, the core unit every loaded file uses. It runs before `import::setup`, so imported modules see them too.
+/// `unit`, the base unit every loaded file starts from (`import::prelude_for`
+/// adds each file's own `import` to it).
 pub fn setup(
     fire: &mut FireEnv,
     unit: &mut FireUnit,

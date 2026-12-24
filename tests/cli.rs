@@ -232,7 +232,7 @@ fn entry_file_comes_from_the_manifest() {
             &[
                 (
                     entry,
-                    "import(\"io\") as io;\nimport(\"/lib\") as lib;\nimport(\"./side\") as side;\nfunc main() { io:println(lib:x, side:y); }\n",
+                    "import(\"io\") as io;\nimport(\"/lib\") as lib;\nimport(\"/side\") as side;\nfunc main() { io:println(lib:x, side:y); }\n",
                 ),
                 (&format!("{dir}/lib/mod.fire"), "const x = 7;\n"),
                 (&format!("{dir}/side.fire"), "const y = 8;\n"),
@@ -359,7 +359,7 @@ fn the_root_module_is_not_the_entry() {
         &[
             (
                 "src/main.fire",
-                "import(\"io\") as io;\nimport(\"/\") as root;\nimport(\"./sub\") as sub;\nfunc main() { io:println(root:x, sub:get()); }\n",
+                "import(\"io\") as io;\nimport(\"/\") as root;\nimport(\"/sub\") as sub;\nfunc main() { io:println(root:x, sub:get()); }\n",
             ),
             ("src/mod.fire", module),
             (
@@ -403,20 +403,18 @@ fn the_entry_file_can_not_be_imported() {
 
     // By itself, by a sibling, by a subfolder and by the root's mod.fire.
     let importers = [
-        ("src/main.fire", "./main"),
         ("src/main.fire", "/main"),
-        ("src/side.fire", "./main"),
         ("src/side.fire", "/main"),
         ("src/sub/mod.fire", "/main"),
-        ("src/mod.fire", "./main"),
+        ("src/mod.fire", "/main"),
     ];
 
     for (importer, path) in importers {
         let import_entry = format!("import(\"{path}\") as m;\n");
         let entry_import = match importer {
             "src/main.fire" => import_entry.clone(),
-            "src/side.fire" => "import(\"./side\") as s;\n".to_string(),
-            "src/sub/mod.fire" => "import(\"./sub\") as s;\n".to_string(),
+            "src/side.fire" => "import(\"/side\") as s;\n".to_string(),
+            "src/sub/mod.fire" => "import(\"/sub\") as s;\n".to_string(),
             _ => "import(\"/\") as s;\n".to_string(),
         };
         let main = format!("{entry_import}func main() {{}}\n");
@@ -436,8 +434,8 @@ fn the_entry_file_can_not_be_imported() {
         "import-entry-custom",
         "app/start.fire",
         &[
-            ("app/start.fire", "import(\"./x\") as x;\nfunc main() {}\n"),
-            ("app/x.fire", "import(\"./start\") as s;\n"),
+            ("app/start.fire", "import(\"/x\") as x;\nfunc main() {}\n"),
+            ("app/x.fire", "import(\"/start\") as s;\n"),
         ],
     );
 
@@ -452,7 +450,7 @@ fn the_entry_file_can_not_be_imported_through_a_link() {
         "import-entry-link",
         &[(
             "src/main.fire",
-            "import(\"./alias\") as a;\nfunc main() {}\n",
+            "import(\"/alias\") as a;\nfunc main() {}\n",
         )],
     );
     std::os::unix::fs::symlink("main.fire", root.join("src/alias.fire")).unwrap();
@@ -648,11 +646,11 @@ fn folders_files_and_root_paths() {
         &[
             (
                 "src/main.fire",
-                "import(\"io\") as io;\nimport(\"./app\") as app;\nfunc main() { io:println(app:name()); }\n",
+                "import(\"io\") as io;\nimport(\"/app\") as app;\nfunc main() { io:println(app:name()); }\n",
             ),
             (
                 "src/app/mod.fire",
-                "import(\"./a\") as _a;\nfunc name() { return \"app>\" .. _a:name(); }\n",
+                "import(\"/app/a\") as _a;\nfunc name() { return \"app>\" .. _a:name(); }\n",
             ),
             (
                 "src/app/a.fire",
@@ -660,7 +658,7 @@ fn folders_files_and_root_paths() {
             ),
             (
                 "src/shared/mod.fire",
-                "import(\"./deep/inner\") as _inner;\nfunc name() { return \"shared>\" .. _inner:name(); }\n",
+                "import(\"/shared/deep/inner\") as _inner;\nfunc name() { return \"shared>\" .. _inner:name(); }\n",
             ),
             (
                 "src/shared/deep/inner/mod.fire",
@@ -680,7 +678,7 @@ fn module_imported_twice_is_loaded_once() {
             (
                 "src/main.fire",
                 r#"import("io") as io;
-import("./first") as first;
+import("/first") as first;
 import("/second") as second;
 
 func main() {
@@ -708,7 +706,7 @@ func get() { return count; }
             ),
             (
                 "src/first.fire",
-                "import(\"./counter\") as counter;\nfunc bump() { counter:bump(); }\n",
+                "import(\"/counter\") as counter;\nfunc bump() { counter:bump(); }\n",
             ),
             (
                 "src/second.fire",
@@ -727,15 +725,15 @@ fn cyclic_import_terminates() {
         &[
             (
                 "src/main.fire",
-                "import(\"io\") as io;\nimport(\"./a\") as a;\nfunc main() { io:println(a:name()); }\n",
+                "import(\"io\") as io;\nimport(\"/a\") as a;\nfunc main() { io:println(a:name()); }\n",
             ),
             (
                 "src/a.fire",
-                "import(\"./b\") as b;\nfunc name() { return \"a\"; }\n",
+                "import(\"/b\") as b;\nfunc name() { return \"a\"; }\n",
             ),
             (
                 "src/b.fire",
-                "import(\"./a\") as a;\nfunc name() { return \"b\"; }\n",
+                "import(\"/a\") as a;\nfunc name() { return \"b\"; }\n",
             ),
         ],
     );
@@ -752,7 +750,7 @@ fn cyclic_import_terminates() {
             ),
             (
                 "src/mod.fire",
-                "import(\"./a\") as a;\nfunc tag() { return \"root\"; }\n",
+                "import(\"/a\") as a;\nfunc tag() { return \"root\"; }\n",
             ),
             (
                 "src/a.fire",
@@ -777,11 +775,11 @@ fn missing_local_module_fails() {
         "import-missing",
         &[(
             "src/main.fire",
-            "import(\"./missing\") as m;\nfunc main() {}\n",
+            "import(\"/missing\") as m;\nfunc main() {}\n",
         )],
     );
 
-    assert!(error.contains("import(\"./missing\") failed"), "{error}");
+    assert!(error.contains("import(\"/missing\") failed"), "{error}");
     assert!(
         error.contains("module not found: no missing.fire or missing/mod.fire"),
         "{error}"
@@ -797,7 +795,7 @@ fn import_requires_a_string() {
 
 #[test]
 fn single_files_import_only_the_std() {
-    for path in ["./x", "/x", "./x/y"] {
+    for path in ["/x", "/x/y", "/"] {
         let source = format!("{IO}import(\"{path}\") as x;\nfunc main() {{}}\n");
         let error = run_err("import-single-file", &source);
 
@@ -811,10 +809,9 @@ fn single_files_import_only_the_std() {
 #[test]
 fn bad_import_paths_fail() {
     let cases = [
-        ("./util.fire", "import paths never end in .fire"),
         ("/util.fire", "import paths never end in .fire"),
         ("../util", "'..' is not allowed in import paths"),
-        ("./a/../util", "'..' is not allowed in import paths"),
+        ("/a/../util", "'..' is not allowed in import paths"),
         ("util/x", "must start with"),
     ];
 
@@ -835,11 +832,111 @@ fn bad_import_paths_fail() {
 }
 
 #[test]
+fn dot_slash_paths_fail_in_every_file() {
+    let expected = "import(\"./x\") failed: './' is not allowed in import paths: import from the project root with '/...'";
+    let import_x = "import(\"./x\") as x;\n";
+    let main_x = format!("{import_x}func main() {{}}\n");
+    let main_side = "import(\"/side\") as s;\nfunc main() {}\n";
+    let main_sub = "import(\"/sub\") as s;\nfunc main() {}\n";
+
+    // In the entry, in another file and in a mod.fire, with an x.fire next
+    // to each of them.
+    let cases = [
+        vec![("src/main.fire", main_x.as_str())],
+        vec![("src/main.fire", main_side), ("src/side.fire", import_x)],
+        vec![("src/main.fire", main_sub), ("src/sub/mod.fire", import_x)],
+    ];
+
+    for mut files in cases {
+        files.push(("src/x.fire", "const a = 1;\n"));
+        files.push(("src/sub/x.fire", "const a = 1;\n"));
+
+        let error = project_err("import-dot-slash", &files);
+
+        assert!(error.contains(expected), "{files:?}: {error}");
+    }
+
+    // In a single file, too.
+    let error = run_err("import-dot-slash-single", &main_x);
+
+    assert!(error.contains(expected), "{error}");
+}
+
+const SQUARE: &str = "func area(side) { return side * side; }\n";
+
+#[test]
+fn a_mod_fire_imports_its_private_files_from_the_root() {
+    let out = project_ok(
+        "import-own-private",
+        &[
+            (
+                "src/main.fire",
+                "import(\"io\") as io;\nimport(\"/geometry\") as geometry;\nfunc main() { io:println(geometry:square_area(3)); }\n",
+            ),
+            (
+                "src/geometry/mod.fire",
+                "import(\"/geometry/square\") as _square;\n_square:area as square_area;\n",
+            ),
+            ("src/geometry/square.fire", SQUARE),
+        ],
+    );
+
+    assert_eq!(out, "9\n");
+}
+
+/// An import inside a function belongs to the file that declares the
+/// function, whichever file calls it.
+#[test]
+fn imports_inside_functions_belong_to_their_file() {
+    let geometry = (
+        "src/geometry/mod.fire",
+        "func area(side) { return import(\"/geometry/square\"):area(side); }\nfunc call(f) { return f(); }\n",
+    );
+    let square = ("src/geometry/square.fire", SQUARE);
+
+    let out = project_ok(
+        "import-late",
+        &[
+            (
+                "src/main.fire",
+                "import(\"io\") as io;\nimport(\"/geometry\") as geometry;\nfunc main() { io:println(geometry:area(3)); }\n",
+            ),
+            geometry,
+            square,
+        ],
+    );
+
+    assert_eq!(out, "9\n");
+
+    // main.fire can't, even when geometry/ is what calls its function.
+    for body in ["load();", "geometry:call(load);"] {
+        let error = project_err(
+            "import-late-private",
+            &[
+                (
+                    "src/main.fire",
+                    &format!(
+                        "import(\"/geometry\") as geometry;\nfunc load() {{ return import(\"/geometry/square\"); }}\nfunc main() {{ {body} }}\n"
+                    ),
+                ),
+                geometry,
+                square,
+            ],
+        );
+
+        assert!(
+            error.contains("square.fire is private to its folder"),
+            "{body}: {error}"
+        );
+    }
+}
+
+#[test]
 fn file_and_folder_with_the_same_name_are_ambiguous() {
     let error = project_err(
         "import-ambiguous",
         &[
-            ("src/main.fire", "import(\"./x\") as x;\nfunc main() {}\n"),
+            ("src/main.fire", "import(\"/x\") as x;\nfunc main() {}\n"),
             ("src/x.fire", "const a = 1;\n"),
             ("src/x/mod.fire", "const a = 2;\n"),
         ],
@@ -854,24 +951,25 @@ fn file_and_folder_with_the_same_name_are_ambiguous() {
 #[test]
 fn files_are_private_to_their_folder() {
     // shapes/circle.fire is not a mod.fire: only shapes/ can import it.
-    for path in ["./shapes/circle", "/shapes/circle"] {
-        let error = project_err(
-            "import-private-file",
-            &[
-                (
-                    "src/main.fire",
-                    &format!("import(\"{path}\") as c;\nfunc main() {{}}\n"),
-                ),
-                ("src/shapes/mod.fire", "import(\"./circle\") as _circle;\n"),
-                ("src/shapes/circle.fire", "const r = 1;\n"),
-            ],
-        );
+    let error = project_err(
+        "import-private-file",
+        &[
+            (
+                "src/main.fire",
+                "import(\"/shapes/circle\") as c;\nfunc main() {}\n",
+            ),
+            (
+                "src/shapes/mod.fire",
+                "import(\"/shapes/circle\") as _circle;\n",
+            ),
+            ("src/shapes/circle.fire", "const r = 1;\n"),
+        ],
+    );
 
-        assert!(
-            error.contains("circle.fire is private to its folder"),
-            "{path}: {error}"
-        );
-    }
+    assert!(
+        error.contains("circle.fire is private to its folder"),
+        "{error}"
+    );
 
     // A root file, from a subfolder.
     let error = project_err(
@@ -879,7 +977,7 @@ fn files_are_private_to_their_folder() {
         &[
             (
                 "src/main.fire",
-                "import(\"./sub\") as sub;\nfunc main() {}\n",
+                "import(\"/sub\") as sub;\nfunc main() {}\n",
             ),
             ("src/helper.fire", "const x = 1;\n"),
             ("src/sub/mod.fire", "import(\"/helper\") as h;\n"),
@@ -896,7 +994,7 @@ fn files_are_private_to_their_folder() {
 fn underscore_names_are_not_exported() {
     let files = |body: &str| {
         [
-            ("src/main.fire".to_string(), format!("{IO}import(\"./m\") as m;\nfunc main() {{ {body} }}\n")),
+            ("src/main.fire".to_string(), format!("{IO}import(\"/m\") as m;\nfunc main() {{ {body} }}\n")),
             (
                 "src/m/mod.fire".to_string(),
                 "import(\"io\") as io;\nimport(\"math\") as _math;\nconst _secret = 1;\nconst __dunder = 2;\nfunc _hidden() { return 3; }\nconst shown = 4;\nfunc visible() { return _secret + __dunder + _hidden(); }\n"
@@ -956,7 +1054,7 @@ fn members_of_an_imported_module_can_not_be_assigned() {
             &[
                 (
                     "src/main.fire",
-                    &format!("import(\"./lib\") as lib;\nfunc main() {{ {assignment} }}\n"),
+                    &format!("import(\"/lib\") as lib;\nfunc main() {{ {assignment} }}\n"),
                 ),
                 ("src/lib.fire", COUNTER_LIB),
             ],
@@ -986,8 +1084,8 @@ fn an_imported_module_shows_its_changes_and_its_values_can_change() {
             (
                 "src/main.fire",
                 r#"import("io") as io;
-import("./lib") as lib;
-import("./other") as other;
+import("/lib") as lib;
+import("/other") as other;
 
 func main() {
     io:println(lib:counter, lib:bump(), lib:counter, other:read());
@@ -1010,7 +1108,7 @@ func main() {
             ("src/lib.fire", COUNTER_LIB),
             (
                 "src/other.fire",
-                "import(\"./lib\") as _lib;\nfunc read() { return _lib:counter; }\nfunc list() { return _lib:list; }\n",
+                "import(\"/lib\") as _lib;\nfunc read() { return _lib:counter; }\nfunc list() { return _lib:list; }\n",
             ),
         ],
     );
@@ -1028,11 +1126,11 @@ fn reexport_through_a_private_import() {
         &[
             (
                 "src/main.fire",
-                "import(\"io\") as io;\nimport(\"./api\") as api;\nfunc main() { io:println(api:foo(), api:version); }\n",
+                "import(\"io\") as io;\nimport(\"/api\") as api;\nfunc main() { io:println(api:foo(), api:version); }\n",
             ),
             (
                 "src/api/mod.fire",
-                "import(\"./myfile\") as _myfile;\n_myfile:foo as foo;\nconst version = \"1\";\n",
+                "import(\"/api/myfile\") as _myfile;\n_myfile:foo as foo;\nconst version = \"1\";\n",
             ),
             ("src/api/myfile.fire", "func foo() { return \"foo!\"; }\n"),
         ],
@@ -1048,7 +1146,7 @@ fn special_methods_are_not_private() {
         &[
             (
                 "src/main.fire",
-                "import(\"io\") as io;\nimport(\"./geo\") as geo;\nfunc main() { io:println(geo:Point(1, 2)); }\n",
+                "import(\"io\") as io;\nimport(\"/geo\") as geo;\nfunc main() { io:println(geo:Point(1, 2)); }\n",
             ),
             (
                 "src/geo/mod.fire",
@@ -1067,7 +1165,7 @@ fn error_in_imported_module_points_to_that_module() {
         &[
             (
                 "src/main.fire",
-                "import(\"./broken\") as broken;\nfunc main() { broken:fail(); }\n",
+                "import(\"/broken\") as broken;\nfunc main() { broken:fail(); }\n",
             ),
             (
                 "src/broken.fire",
@@ -1147,7 +1245,7 @@ fn compile_error_in_an_imported_module_names_the_import() {
         &[
             (
                 "src/main.fire",
-                "import(\"./broken\") as broken;\nfunc main() {}\n",
+                "import(\"/broken\") as broken;\nfunc main() {}\n",
             ),
             ("src/broken.fire", "func f() {\n    var a = 1\n}\n"),
         ],

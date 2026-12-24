@@ -509,12 +509,12 @@ import("strings") as strings;
 func collect(v) { v.clear(); }
 
 func load(i) {
-    if i == 0 { return import("./m0"):x; }
-    if i == 1 { return import("./m1"):x; }
-    if i == 2 { return import("./m2"):x; }
-    if i == 3 { return import("./m3"):x; }
-    if i == 4 { return import("./m4"):x; }
-    return import("./m5"):x;
+    if i == 0 { return import("/m0"):x; }
+    if i == 1 { return import("/m1"):x; }
+    if i == 2 { return import("/m2"):x; }
+    if i == 3 { return import("/m3"):x; }
+    if i == 4 { return import("/m4"):x; }
+    return import("/m5"):x;
 }
 
 func fresh() { return [["a", "x"].join(""), ["b", "x"].join(""), ["c", "x"].join("")]; }

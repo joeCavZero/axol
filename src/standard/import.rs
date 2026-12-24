@@ -1,19 +1,20 @@
-//! The global `import(path)` function.
+//! The `import(path)` function. Each file gets its own, which knows the file
+//! it was written in: a call resolves the same way during the file's init
+//! and later, inside a function that another file calls.
 //!
 //! - `"io"` (no slash): a std module.
-//! - `"./x"`: `x.fire` or the folder `x/mod.fire`, next to the importing
-//!   file. If both exist, the import is ambiguous.
 //! - `"/a/b"`: from the project root (the folder of the entry file):
-//!   `a/b.fire` or `a/b/mod.fire`.
+//!   `a/b.fire` or `a/b/mod.fire`. If both exist, the import is ambiguous.
 //! - `"/"`: the project root's own `mod.fire`, if there is one.
 //!
 //! The entry file is where the program starts, not a module: no path can
 //! import it.
 //!
-//! A path never ends in `.fire` and never contains `..`. A file that is not
-//! a `mod.fire` can only be imported by files of its own folder: other
-//! folders import the folder. Local imports need a project: a single file
-//! run with `axol run file.fire` can only import the std.
+//! There are no relative paths: `./` and `..` are errors, and a path never
+//! ends in `.fire`. A file that is not a `mod.fire` can only be imported by
+//! files of its own folder: other folders import the folder. Local imports
+//! need a project: a single file run with `axol run file.fire` can only
+//! import the std.
 //!
 //! A module exports every top-level name of its file except those starting
 //! with `_` (`import(...) as _x` included), so `m:_name` fails like any
@@ -54,11 +55,8 @@ pub enum AxolImportCacheEntry {
     },
 }
 
-pub type AxolImportCache = Rc<RefCell<HashMap<PathBuf, AxolImportCacheEntry>>>;
-
-/// The files whose init is running, innermost last: local imports are
-/// relative to the last one.
-pub type AxolImportStack = Rc<RefCell<Vec<PathBuf>>>;
+/// Loaded files, by canonical path.
+pub type AxolImportCache = RefCell<HashMap<PathBuf, AxolImportCacheEntry>>;
 
 /// What local imports may reach.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,6 +72,17 @@ pub enum AxolImportScope {
 
 const NEEDS_PROJECT: &str = "local imports need a project: create one with axol new";
 
+/// What the `import` functions of every file share.
+pub struct AxolImports {
+    /// The unit every file starts from: the ecosystem's native globals and
+    /// hooks, without `import`.
+    pub base: FireUnit,
+    pub std_registry: AxolStandardRegistry,
+    pub cache: AxolImportCache,
+    pub error_sources: FireErrorSources,
+    pub scope: AxolImportScope,
+}
+
 /// What an import path names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AxolImportTarget {
@@ -82,73 +91,56 @@ pub enum AxolImportTarget {
     Local(PathBuf),
 }
 
-/// Registers the global `import(path)` function in `unit`. `entry_path` is
-/// the canonical path of the file the program starts from.
-pub fn setup(
+/// The unit to load the file `importer` (canonical) with: the base unit plus
+/// an `import(path)` function that belongs to that file.
+pub fn prelude_for(
     fire: &mut FireEnv,
-    unit: &mut FireUnit,
-    std_registry: AxolStandardRegistry,
-    import_cache: AxolImportCache,
-    error_sources: FireErrorSources,
-    entry_path: PathBuf,
-    scope: AxolImportScope,
-) -> Result<(), FireError> {
-    // Imported modules are loaded using this unit. It is replaced below with
-    // the unit that already holds `import`, so they can import too.
-    let prelude_for_import = Rc::new(RefCell::new(unit.clone()));
+    imports: &Rc<AxolImports>,
+    importer: PathBuf,
+) -> Result<FireUnit, FireError> {
+    let mut prelude = imports.base.clone();
+    let imports = imports.clone();
 
-    let prelude_for_import_ref = prelude_for_import.clone();
-
-    let import_stack: AxolImportStack = Rc::new(RefCell::new(vec![entry_path]));
-
-    match unit.register_immutable_native_function(fire, "import", move |ctx| {
-        if ctx.args_len() != 1 {
-            return Err(fail("import() takes exactly one argument"));
-        }
-
-        let path = match string_of(ctx, &arg(ctx, 0)) {
-            Some(path) => path,
-            None => return Err(fail("import() expected a string path")),
-        };
-
-        let importer = match import_stack.borrow().last() {
-            Some(importer) => importer.clone(),
-            None => return Err(fail("import() has no importing file")),
-        };
-
-        let target = match resolve_import(&path, &importer, &scope) {
-            Ok(target) => target,
-            Err(problem) => return Err(fail(format!("import(\"{path}\") failed: {problem}"))),
-        };
-
-        match target {
-            AxolImportTarget::Std(name) => match std_registry.get(&name) {
-                Some(std_unit) => {
-                    let module_ptr = std_unit.create_module_heap(ctx.env_mut());
-
-                    Ok(FireBinded::Immutable(FireCell::Reference(module_ptr)))
-                }
-
-                None => Err(fail(format!("module '{name}' not found"))),
-            },
-
-            AxolImportTarget::Local(file) => import_local_module(
-                ctx,
-                &file,
-                &prelude_for_import_ref,
-                &import_cache,
-                &import_stack,
-                &error_sources,
-            ),
-        }
+    match prelude.register_immutable_native_function(fire, "import", move |ctx| {
+        import(ctx, &imports, &importer)
     }) {
-        Ok(()) => {
-            *prelude_for_import.borrow_mut() = unit.clone();
-
-            Ok(())
-        }
-
+        Ok(()) => Ok(prelude),
         Err(e) => Err(e),
+    }
+}
+
+/// Runs an `import(path)` call written in the file `importer`.
+fn import(
+    ctx: &mut FireNativeFunctionCallContext,
+    imports: &Rc<AxolImports>,
+    importer: &Path,
+) -> Result<FireBindedCell, FireError> {
+    if ctx.args_len() != 1 {
+        return Err(fail("import() takes exactly one argument"));
+    }
+
+    let path = match string_of(ctx, &arg(ctx, 0)) {
+        Some(path) => path,
+        None => return Err(fail("import() expected a string path")),
+    };
+
+    let target = match resolve_import(&path, importer, &imports.scope) {
+        Ok(target) => target,
+        Err(problem) => return Err(fail(format!("import(\"{path}\") failed: {problem}"))),
+    };
+
+    match target {
+        AxolImportTarget::Std(name) => match imports.std_registry.get(&name) {
+            Some(std_unit) => {
+                let module_ptr = std_unit.create_module_heap(ctx.env_mut());
+
+                Ok(FireBinded::Immutable(FireCell::Reference(module_ptr)))
+            }
+
+            None => Err(fail(format!("module '{name}' not found"))),
+        },
+
+        AxolImportTarget::Local(file) => import_local_module(ctx, &file, imports),
     }
 }
 
@@ -158,6 +150,13 @@ pub fn resolve_import(
     importer: &Path,
     scope: &AxolImportScope,
 ) -> Result<AxolImportTarget, String> {
+    if path.starts_with("./") {
+        return Err(
+            "'./' is not allowed in import paths: import from the project root with '/...'"
+                .to_string(),
+        );
+    }
+
     if path.ends_with(".fire") {
         return Err(format!(
             "import paths never end in .fire: write \"{}\"",
@@ -172,15 +171,10 @@ pub fn resolve_import(
         );
     }
 
-    let (base_kind, rest) = if let Some(rest) = path.strip_prefix("./") {
-        ("./", rest)
-    } else if let Some(rest) = path.strip_prefix('/') {
-        ("/", rest)
+    let rest = if let Some(rest) = path.strip_prefix('/') {
+        rest
     } else if path.contains('/') {
-        return Err(
-            "a local import path must start with './' (this folder) or '/' (the project root)"
-                .to_string(),
-        );
+        return Err("a local import path must start with '/' (the project root)".to_string());
     } else if path == "." || path.is_empty() {
         return Err("not a module name".to_string());
     } else {
@@ -206,24 +200,8 @@ pub fn resolve_import(
         }
     }
 
-    let importer_dir = match importer.parent() {
-        Some(dir) => dir.to_path_buf(),
-        None => return Err("the importing file has no folder".to_string()),
-    };
-
-    let base = if base_kind == "./" {
-        importer_dir.clone()
-    } else {
-        root.clone()
-    };
-
-    // `/` alone is the root folder itself; `./` alone would be the
-    // importing folder, which a file reaches by its full path instead.
+    // `/` alone is the root folder itself.
     let Some((last, parents)) = parts.split_last() else {
-        if base_kind == "./" {
-            return Err("'./' names no module".to_string());
-        }
-
         let module = root.join(MODULE_FILE);
 
         return if module.is_file() {
@@ -236,7 +214,7 @@ pub fn resolve_import(
         };
     };
 
-    let mut dir = base;
+    let mut dir = root.clone();
 
     for parent in parents {
         dir.push(parent);
@@ -260,9 +238,7 @@ pub fn resolve_import(
             };
 
             // A file other than mod.fire belongs to its folder.
-            let file_dir = file.parent().map(Path::to_path_buf);
-
-            if file_dir.as_deref() != Some(importer_dir.as_path())
+            if file.parent() != importer.parent()
                 && file.file_name().is_some_and(|name| name != MODULE_FILE)
             {
                 return Err(format!(
@@ -353,14 +329,11 @@ fn cache_unit(cache: &AxolImportCache, path: &Path, unit: &FireUnit, loaded: boo
 fn import_local_module(
     ctx: &mut FireNativeFunctionCallContext,
     path: &Path,
-    prelude_for_import_ref: &Rc<RefCell<FireUnit>>,
-    import_cache: &AxolImportCache,
-    import_stack: &AxolImportStack,
-    error_sources: &FireErrorSources,
+    imports: &Rc<AxolImports>,
 ) -> Result<FireBindedCell, FireError> {
     let modified = modified_time(path);
 
-    let cached_unit = match import_cache.borrow().get(path) {
+    let cached_unit = match imports.cache.borrow().get(path) {
         Some(AxolImportCacheEntry::Loaded {
             unit,
             modified: cached_modified,
@@ -377,8 +350,6 @@ fn import_local_module(
         return Ok(FireBinded::Immutable(FireCell::Reference(module_ptr)));
     }
 
-    let prelude = prelude_for_import_ref.borrow().clone();
-
     let source = match fs::read_to_string(path) {
         Ok(source) => source,
 
@@ -390,7 +361,12 @@ fn import_local_module(
         }
     };
 
-    let source_id = error_sources.get_or_insert_path(path);
+    let source_id = imports.error_sources.get_or_insert_path(path);
+
+    let prelude = match prelude_for(ctx.env_mut(), imports, path.to_path_buf()) {
+        Ok(prelude) => prelude,
+        Err(e) => return Err(e),
+    };
 
     let imported_unit = match ctx
         .env_mut()
@@ -405,25 +381,21 @@ fn import_local_module(
         Err(e) => return Err(e),
     };
 
-    cache_unit(import_cache, path, &imported_unit, false);
-
-    import_stack.borrow_mut().push(path.to_path_buf());
+    cache_unit(&imports.cache, path, &imported_unit, false);
 
     let init_result = ctx.env_mut().run_isolated(init, &imported_unit);
-
-    import_stack.borrow_mut().pop();
 
     match init_result {
         Ok(_) => {}
 
         Err(e) => {
-            import_cache.borrow_mut().remove(path);
+            imports.cache.borrow_mut().remove(path);
 
             return Err(e);
         }
     }
 
-    cache_unit(import_cache, path, &imported_unit, true);
+    cache_unit(&imports.cache, path, &imported_unit, true);
 
     let module_ptr = exported_module(ctx.env_mut(), &imported_unit);
 
@@ -476,7 +448,7 @@ mod tests {
     fn single_files_have_no_local_imports() {
         let importer = Path::new("/p/main.fire");
 
-        for path in ["./x", "/x"] {
+        for path in ["/x", "/x/y", "/"] {
             assert_eq!(
                 resolve_import(path, importer, &AxolImportScope::SingleFile),
                 Err(NEEDS_PROJECT.to_string())
@@ -498,14 +470,7 @@ mod tests {
         );
         let entry = root.join("main.fire");
 
-        assert_eq!(
-            resolve("./util", &entry, &scope),
-            Ok(root.join("util.fire"))
-        );
-        assert_eq!(
-            resolve("./shapes", &entry, &scope),
-            Ok(root.join("shapes/mod.fire"))
-        );
+        assert_eq!(resolve("/util", &entry, &scope), Ok(root.join("util.fire")));
         assert_eq!(
             resolve("/shapes", &entry, &scope),
             Ok(root.join("shapes/mod.fire"))
@@ -514,10 +479,6 @@ mod tests {
 
         // From inside the folder, its files are reachable.
         let shapes = root.join("shapes/mod.fire");
-        assert_eq!(
-            resolve("./circle", &shapes, &scope),
-            Ok(root.join("shapes/circle.fire"))
-        );
         assert_eq!(
             resolve("/shapes/circle", &shapes, &scope),
             Ok(root.join("shapes/circle.fire"))
@@ -531,7 +492,7 @@ mod tests {
         );
 
         // From another folder, they are not.
-        let error = resolve("./shapes/circle", &entry, &scope).unwrap_err();
+        let error = resolve("/shapes/circle", &entry, &scope).unwrap_err();
         assert!(
             error.contains("circle.fire is private to its folder"),
             "{error}"
@@ -544,14 +505,17 @@ mod tests {
         let entry = root.join("main.fire");
 
         let cases = [
-            ("./x.fire", "never end in .fire"),
+            ("./x", "'./' is not allowed"),
+            ("./x.fire", "'./' is not allowed"),
+            ("./", "'./' is not allowed"),
+            ("/x.fire", "never end in .fire"),
             ("../x", "'..' is not allowed"),
-            ("./a/../x", "'..' is not allowed"),
-            ("./x", "ambiguous: both x.fire and x/mod.fire"),
-            ("./missing", "no missing.fire or missing/mod.fire"),
-            ("./", "names no module"),
-            ("./a//b", "empty or '.' part"),
-            ("./main", "the entry file can't be imported"),
+            ("/a/../x", "'..' is not allowed"),
+            ("/x", "ambiguous: both x.fire and x/mod.fire"),
+            ("/missing", "no missing.fire or missing/mod.fire"),
+            ("/a//b", "empty or '.' part"),
+            ("/./x", "empty or '.' part"),
+            ("x/y", "must start with '/'"),
             ("/main", "the entry file can't be imported"),
             ("/", "the project exports nothing: no mod.fire in"),
         ];

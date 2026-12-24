@@ -187,7 +187,7 @@ func origin() { return Point(0, 0); }
             (
                 "src/main.fire",
                 r#"import("io") as io;
-import("./geo") as geo;
+import("/geo") as geo;
 
 func main() {
     var p = geo:Point(1, 2);

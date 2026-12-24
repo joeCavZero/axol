@@ -88,12 +88,12 @@ the entry file, a `.fire` file that nothing imports is not part of the program.
 shapes/
 ├── axol.toml
 └── src/
-    ├── main.fire           entry: import("./geometry"), import("./report")
+    ├── main.fire           entry: import("/geometry"), import("/report")
     ├── report.fire         only src/ files can import it
     ├── util/
     │   └── mod.fire        import("/util") from anywhere
     └── geometry/
-        ├── mod.fire        import("./geometry") from src/
+        ├── mod.fire        import("/geometry") from anywhere
         ├── square.fire     only geometry/ files can import it
         └── rectangle.fire
 ```
@@ -105,26 +105,34 @@ shapes/
 | Path        | What it loads                                                       |
 |-------------|---------------------------------------------------------------------|
 | `"io"`      | the std module `io` (no slash: always the std)                      |
-| `"./x"`     | `x.fire` or `x/mod.fire`, in the importing file's folder            |
-| `"./a/b"`   | `a/b.fire` or `a/b/mod.fire`, below the importing file's folder     |
+| `"/x"`      | `x.fire` or `x/mod.fire`, in the entry file's folder                |
 | `"/a/b"`    | `a/b.fire` or `a/b/mod.fire`, below the entry file's folder         |
 | `"/"`       | the `mod.fire` of the entry file's folder, if it has one            |
 
+A project file has one path, the same from every file: it always starts at
+the project root, even between files of the same folder.
+`geometry/mod.fire` imports its `square.fire` with
+`import("/geometry/square")`.
+
 Paths are checked before anything is loaded:
 
-- They never end in `.fire`: `import("./x.fire")` fails with
-  `import paths never end in .fire: write "./x"`.
-- `..` is not allowed: reach other folders from the root with `/...`.
-- A local path starts with `./` or `/`: `"a/b"` is an error.
-- The entry file can't be imported, by any path or file: `"./main"` fails
+- They never end in `.fire`: `import("/x.fire")` fails with
+  `import paths never end in .fire: write "/x"`.
+- There are no relative paths. `"./x"` fails with `'./' is not allowed in
+  import paths: import from the project root with '/...'`, and `..` fails the
+  same way.
+- A local path starts with `/`: `"a/b"` is an error.
+- The entry file can't be imported, by any path or file: `"/main"` fails
   with `the entry file can't be imported`. Move what others need to another
   file.
 - `"/"` without a `mod.fire` in the entry's folder fails with
   `the project exports nothing: no mod.fire in '...'`.
-- If both `x.fire` and `x/mod.fire` exist, `"./x"` is ambiguous and fails.
-- A file that is not a `mod.fire` (`"./x"` resolving to `x.fire`) can only
+- If both `x.fire` and `x/mod.fire` exist, `"/x"` is ambiguous and fails.
+- A file that is not a `mod.fire` (`"/a/x"` resolving to `a/x.fire`) can only
   be imported from its own folder. From elsewhere it fails with
   `x.fire is private to its folder '...'`: import the folder instead.
+  An `import` inside a function counts as coming from the file it is written
+  in, whichever file calls the function.
 
 Each file is loaded once: a second import of it, from anywhere, gets the
 same module. A cycle (`a` imports `b`, which imports `a`) does not loop:
@@ -182,7 +190,7 @@ you want:
 
 ```fire
 // geometry/mod.fire
-import("./square") as _square;
+import("/geometry/square") as _square;
 
 _square:area as square_area;   // geometry:square_area is square.fire's area
 ```

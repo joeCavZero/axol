@@ -3,10 +3,10 @@
 import("io") as io;
 
 // A folder: loads geometry/mod.fire.
-import("./geometry") as geometry;
+import("/geometry") as geometry;
 
 // A file of this folder.
-import("./report") as report;
+import("/report") as report;
 
 func main() {
     report:line("square", geometry:square_area(3));

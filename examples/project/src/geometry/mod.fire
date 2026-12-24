@@ -1,8 +1,8 @@
 // The folder's public face. square.fire and rectangle.fire are private to
-// this folder: other folders import "geometry" and get only what this file
-// exports.
-import("./square") as _square;
-import("./rectangle") as _rectangle;
+// this folder: other folders import "/geometry" and get only what this
+// file exports.
+import("/geometry/square") as _square;
+import("/geometry/rectangle") as _rectangle;
 
 // Re-exports: public names bound to members of the private modules.
 _square:area as square_area;

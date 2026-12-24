@@ -178,7 +178,7 @@ fn operations_work_inside_imported_modules() {
             ),
             (
                 "src/main.fire",
-                "import(\"io\") as io;\nimport(\"./m\") as m;\nfunc main() { io:println(m:check(1), m:check(\"a\")); }\n",
+                "import(\"io\") as io;\nimport(\"/m\") as m;\nfunc main() { io:println(m:check(1), m:check(\"a\")); }\n",
             ),
         ],
     );
