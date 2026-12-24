@@ -9,8 +9,11 @@
 mod common;
 
 use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::time::{Duration, SystemTime};
 
 use common::*;
 
@@ -1202,4 +1205,143 @@ fn libs_stops_at_a_cycle() {
                  ├── a path ../a (cycle)\n        \
                  └── end path ../end\n"
     );
+}
+
+// ---------------------------------------------------------------- tmp
+
+#[test]
+fn commands_delete_abandoned_downloads() {
+    let world = World::new(
+        "tmp-abandoned",
+        "lib = { git = \"github:ana/lib\", branch = \"main\" }\nutil = { path = \"../util\" }",
+    );
+    world.library("ana/lib", "x");
+    world.write("util/axol.toml", &manifest("util", ""));
+    world.write("util/src/mod.fire", "");
+    world.ok(&["install"]);
+
+    let tmp = world.app().join(".axol/tmp");
+    let exists = |name: &str| tmp.join(name).exists();
+
+    // Leaves one folder from 25 hours ago and another from 23.
+    let interrupt = || {
+        for (name, hours) in [("old", 25), ("recent", 23)] {
+            world.write(&format!("app/.axol/tmp/{name}/.git/config"), "x");
+
+            let time = SystemTime::now() - Duration::from_secs(hours * 60 * 60);
+            let dir = fs::File::open(tmp.join(name)).unwrap();
+            dir.set_modified(time).unwrap();
+        }
+    };
+
+    for args in [
+        &["install"][..],
+        &["update"],
+        &["add", "--path", "../util", "--as", "again"],
+        &["remove", "again"],
+    ] {
+        interrupt();
+        world.ok(args);
+
+        assert!(!exists("old"), "{args:?}");
+        assert!(exists("recent/.git/config"), "{args:?}");
+    }
+
+    // These never write.
+    for args in [["run"], ["libs"]] {
+        interrupt();
+        world.ok(&args);
+
+        assert!(exists("old/.git/config"), "{args:?}");
+    }
+}
+
+// ---------------------------------------------------------------- access
+
+/// A local HTTP server that answers every request with `status`. Returns its
+/// address.
+fn http_server(status: &'static str) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}/", listener.local_addr().unwrap());
+
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut request = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+
+            // Up to the blank line that ends the headers.
+            while request.read_line(&mut line).is_ok_and(|read| read > 2) {
+                line.clear();
+            }
+
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status}\r\nWWW-Authenticate: Basic realm=\"x\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+        }
+    });
+
+    address
+}
+
+#[test]
+fn a_repository_without_access_is_explained() {
+    let hint = "the repository doesn't exist or is private: check the address, or sign in to git";
+
+    let world = World::new(
+        "git-access",
+        "lib = { git = \"github:ana/lib\", branch = \"main\" }",
+    );
+
+    let cases = [
+        ("401 Unauthorized", "could not read Username", true),
+        ("404 Not Found", "not found", true),
+        ("500 Internal Server Error", "error: 500", false),
+    ];
+
+    for (status, message, explained) in cases {
+        let server = http_server(status);
+
+        for args in [
+            &["install"][..],
+            &["add", "--git", "github:ana/lib", "--as", "x"],
+        ] {
+            let output = world
+                .command(axol_bin(), &world.app())
+                .env("GIT_CONFIG_KEY_0", format!("url.{server}.insteadOf"))
+                .env("no_proxy", "*")
+                // They could ask for a password in a window.
+                .env_remove("GIT_ASKPASS")
+                .env_remove("SSH_ASKPASS")
+                // git's message is recognized in any language.
+                .env("LC_ALL", "pt_BR.UTF-8")
+                .env("LANGUAGE", "pt_BR")
+                .args(args)
+                .output()
+                .unwrap();
+
+            assert_failure(&output);
+            assert_stderr_contains(&output, message);
+            assert_eq!(
+                stderr(&output).contains(hint),
+                explained,
+                "{status} {args:?}: {}",
+                stderr(&output)
+            );
+        }
+    }
+
+    // Not for other problems of a repository that is there.
+    world.library("ana/lib", "x");
+    let error = world.err(&[
+        "add",
+        "--git",
+        "github:ana/lib",
+        "--version",
+        "v9",
+        "--as",
+        "x",
+    ]);
+    assert!(!error.contains(hint), "{error}");
 }

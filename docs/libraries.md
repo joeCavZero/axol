@@ -105,6 +105,9 @@ tag is moved, so everyone working on the project gets the same files. Only
 | `axol.lock` | yes: whoever clones the project runs `axol install` and gets the same commits |
 | `.axol/`    | no: it has its own `.gitignore`, and `axol install` creates it again   |
 
+A download that is interrupted leaves a folder in `.axol/tmp/`. The commands
+that change the libraries delete the ones older than 24 hours.
+
 Only the `axol.lock` and `.axol/` of the project being run count: those of a
 library are ignored.
 

@@ -42,6 +42,8 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
         .current_dir(dir)
         // Fail instead of asking for a password.
         .env("GIT_TERMINAL_PROMPT", "0")
+        // Messages in English, which `lacks_access` recognizes.
+        .env("LC_ALL", "C")
         .stdin(Stdio::null());
 
     for variable in REPOSITORY_VARIABLES {
@@ -69,9 +71,36 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
 
     if message.is_empty() {
         Err(format!("git {} failed ({})", args[0], output.status))
+    } else if lacks_access(&message) {
+        Err(format!("{message}\n{NO_ACCESS}"))
     } else {
         Err(message)
     }
+}
+
+const NO_ACCESS: &str =
+    "the repository doesn't exist or is private: check the address, or sign in to git";
+
+/// Whether a message of `git` is about a repository that does not exist or
+/// that needs credentials. Servers rarely tell one from the other.
+fn lacks_access(message: &str) -> bool {
+    const SIGNS: [&str; 8] = [
+        // https
+        "could not read Username",
+        "could not read Password",
+        "Authentication failed",
+        "The requested URL returned error: 401",
+        "The requested URL returned error: 403",
+        // ssh
+        "Permission denied (",
+        "Repository not found",
+        "does not appear to be a git repository",
+    ];
+
+    SIGNS.iter().any(|sign| message.contains(sign))
+        || message
+            .lines()
+            .any(|line| line.starts_with("fatal: repository '") && line.ends_with("' not found"))
 }
 
 /// Downloads `origin` to the empty folder `dir`, at `commit` if it is
@@ -305,6 +334,30 @@ mod tests {
         assert_eq!(refs.tag("v1"), Some("b"));
         assert_eq!(refs.tag("v2"), Some("d"));
         assert_eq!(refs.tag("v3"), None);
+    }
+
+    #[test]
+    fn recognizes_messages_about_access() {
+        for message in [
+            "fatal: could not read Username for 'https://github.com': terminal prompts disabled",
+            "remote: Invalid username or token.\nfatal: Authentication failed for 'https://h/a/'",
+            "remote: Not Found\nfatal: repository 'https://h/a/' not found",
+            "fatal: unable to access 'https://h/a/': The requested URL returned error: 403",
+            "git@h: Permission denied (publickey).\nfatal: Could not read from remote repository.",
+            "ERROR: Repository not found.\nfatal: Could not read from remote repository.",
+        ] {
+            assert!(lacks_access(message), "{message}");
+        }
+
+        for message in [
+            "fatal: couldn't find remote ref refs/tags/v9",
+            "fatal: unable to access 'https://h/a/': Could not resolve host: h",
+            "fatal: unable to access 'https://h/a/': The requested URL returned error: 500",
+            "Host key verification failed.\nfatal: Could not read from remote repository.",
+            "error: unable to create file x: Permission denied",
+        ] {
+            assert!(!lacks_access(message), "{message}");
+        }
     }
 
     #[test]

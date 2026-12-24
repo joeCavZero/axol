@@ -15,13 +15,17 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::libraries::origin::is_commit_folder;
 use crate::project::{AxolDependencySource, AxolPackage, MANIFEST, MODULE_FILE, load_project};
 
 /// The folder's name.
 pub const AXOL_DIR: &str = ".axol";
+
+/// How old a folder of `tmp/` must be to be a download that was interrupted,
+/// not one that another process is doing.
+const ABANDONED_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
 
 #[derive(Debug, Clone)]
 pub struct AxolStore {
@@ -77,6 +81,29 @@ impl AxolStore {
         match created.and_then(|()| fs::create_dir(&dir)) {
             Ok(()) => Ok(AxolStaged { dir }),
             Err(e) => Err(format!("failed to create '{}': {e}", dir.to_string_lossy())),
+        }
+    }
+
+    /// Deletes what interrupted downloads left in `tmp/`. A folder that can't
+    /// be deleted is not a problem: the next command tries again.
+    pub fn clean_tmp(&self) {
+        let entries = match fs::read_dir(self.dir.join("tmp")) {
+            Ok(entries) => entries,
+            Err(_) => return,
+        };
+
+        for entry in entries.flatten() {
+            // Not through a link, whose metadata is its own here.
+            let abandoned = entry.metadata().is_ok_and(|metadata| {
+                metadata.is_dir()
+                    && metadata
+                        .modified()
+                        .is_ok_and(|time| time.elapsed().is_ok_and(|age| age > ABANDONED_AFTER))
+            });
+
+            if abandoned {
+                let _ = fs::remove_dir_all(entry.path());
+            }
         }
     }
 

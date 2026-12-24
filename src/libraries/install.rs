@@ -129,16 +129,20 @@ pub struct AxolManifestEdit {
 }
 
 impl AxolInstaller {
-    /// `dir` is the folder of the project's `axol.toml`.
+    /// `dir` is the folder of the project's `axol.toml`. Also deletes what
+    /// interrupted downloads left there.
     pub fn new(dir: &Path, download: bool) -> Result<Self, String> {
         let dir = match fs::canonicalize(dir) {
             Ok(dir) => dir,
             Err(e) => return Err(format!("failed to open '{}': {e}", dir.to_string_lossy())),
         };
 
+        let store = AxolStore::new(&dir);
+        store.clean_tmp();
+
         match AxolLock::read(&dir) {
             Ok(known) => Ok(Self {
-                store: AxolStore::new(&dir),
+                store,
                 known,
                 staged: BTreeMap::new(),
                 download,
