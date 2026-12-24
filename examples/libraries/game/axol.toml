@@ -1,0 +1,5 @@
+name = "game"
+version = "0.1.0"
+
+[dependencies]
+vec2 = { path = "../vec2" }   # relative to this file's folder

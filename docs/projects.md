@@ -25,6 +25,9 @@ axol run: no axol.toml found in '/home/me' or any folder above it: create a proj
 (`import("io")`), but a local import fails with
 `local imports need a project: create one with axol new`.
 
+A project can also be a library that others import: see
+[libraries.md](libraries.md).
+
 ## main.fire and mod.fire
 
 Two file names have a role in a project:
@@ -62,6 +65,10 @@ entry = "src/main.fire"
 | `name`    | yes      | the project's name                                                |
 | `version` | yes      | the project's version                                             |
 | `entry`   | no       | the entry file, relative to `axol.toml`; default `src/main.fire`  |
+
+After these fields, an optional `[dependencies]` section lists the
+[libraries](libraries.md#using-a-library) the project uses. There are no
+other sections.
 
 Values are double-quoted strings, where `\"` and `\\` are the only escapes.
 An unknown field, a field set twice or a missing `name` or `version` is an
@@ -108,6 +115,7 @@ shapes/
 | `"/x"`      | `x.fire` or `x/mod.fire`, in the entry file's folder                |
 | `"/a/b"`    | `a/b.fire` or `a/b/mod.fire`, below the entry file's folder         |
 | `"/"`       | the `mod.fire` of the entry file's folder, if it has one            |
+| `"@name"`   | the [library](libraries.md) `name` of `[dependencies]`              |
 
 A project file has one path, the same from every file: it always starts at
 the project root, even between files of the same folder.

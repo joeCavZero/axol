@@ -6,6 +6,11 @@
 //! - `"/a/b"`: from the project root (the folder of the entry file):
 //!   `a/b.fire` or `a/b/mod.fire`. If both exist, the import is ambiguous.
 //! - `"/"`: the project root's own `mod.fire`, if there is one.
+//! - `"@name"`: the library `name` of the `[dependencies]` in `axol.toml`,
+//!   as a whole: the `mod.fire` of its root.
+//!
+//! A library is a project too. Its files see their own project: `/...`
+//! starts at the library's root and `@name` looks in its dependencies.
 //!
 //! The entry file is where the program starts, not a module: no path can
 //! import it.
@@ -36,7 +41,7 @@ use std::{
 use fire::prelude::*;
 
 use crate::debug::error::FireErrorSources;
-use crate::project::MODULE_FILE;
+use crate::project::{AxolPackage, AxolPackages, MODULE_FILE};
 use crate::standard::standard::*;
 use crate::standard::utils::*;
 
@@ -58,16 +63,15 @@ pub enum AxolImportCacheEntry {
 /// Loaded files, by canonical path.
 pub type AxolImportCache = RefCell<HashMap<PathBuf, AxolImportCacheEntry>>;
 
-/// What local imports may reach.
+/// The file an `import` is written in.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AxolImportScope {
-    /// `axol run file.fire`: only the std.
-    SingleFile,
+pub struct AxolImporter {
+    /// Canonical.
+    pub file: PathBuf,
 
-    /// A project: `/...` paths start at `root`, the folder of the entry
-    /// file. `entry` is that file, which can't be imported. Both are
-    /// canonical.
-    Project { root: PathBuf, entry: PathBuf },
+    /// The project the file belongs to, where its imports are resolved.
+    /// `None` for `axol run file.fire`, which only imports the std.
+    pub package: Option<Rc<AxolPackage>>,
 }
 
 const NEEDS_PROJECT: &str = "local imports need a project: create one with axol new";
@@ -80,23 +84,27 @@ pub struct AxolImports {
     pub std_registry: AxolStandardRegistry,
     pub cache: AxolImportCache,
     pub error_sources: FireErrorSources,
-    pub scope: AxolImportScope,
+    pub packages: AxolPackages,
 }
 
 /// What an import path names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AxolImportTarget {
     Std(String),
-    /// A canonical `.fire` file.
-    Local(PathBuf),
+
+    /// A `.fire` file (canonical) and the project it belongs to.
+    Local {
+        file: PathBuf,
+        package: Rc<AxolPackage>,
+    },
 }
 
-/// The unit to load the file `importer` (canonical) with: the base unit plus
+/// The unit to load the file `importer` with: the base unit plus
 /// an `import(path)` function that belongs to that file.
 pub fn prelude_for(
     fire: &mut FireEnv,
     imports: &Rc<AxolImports>,
-    importer: PathBuf,
+    importer: AxolImporter,
 ) -> Result<FireUnit, FireError> {
     let mut prelude = imports.base.clone();
     let imports = imports.clone();
@@ -109,11 +117,11 @@ pub fn prelude_for(
     }
 }
 
-/// Runs an `import(path)` call written in the file `importer`.
+/// Runs an `import(path)` call written in `importer`.
 fn import(
     ctx: &mut FireNativeFunctionCallContext,
     imports: &Rc<AxolImports>,
-    importer: &Path,
+    importer: &AxolImporter,
 ) -> Result<FireBindedCell, FireError> {
     if ctx.args_len() != 1 {
         return Err(fail("import() takes exactly one argument"));
@@ -124,7 +132,7 @@ fn import(
         None => return Err(fail("import() expected a string path")),
     };
 
-    let target = match resolve_import(&path, importer, &imports.scope) {
+    let target = match resolve_import(&path, importer, &imports.packages) {
         Ok(target) => target,
         Err(problem) => return Err(fail(format!("import(\"{path}\") failed: {problem}"))),
     };
@@ -140,21 +148,30 @@ fn import(
             None => Err(fail(format!("module '{name}' not found"))),
         },
 
-        AxolImportTarget::Local(file) => import_local_module(ctx, &file, imports),
+        AxolImportTarget::Local { file, package } => {
+            import_local_module(ctx, &file, package, imports)
+        }
     }
 }
 
-/// Resolves an import path written in the file `importer` (canonical).
+/// Resolves an import path written in `importer`.
 pub fn resolve_import(
     path: &str,
-    importer: &Path,
-    scope: &AxolImportScope,
+    importer: &AxolImporter,
+    packages: &AxolPackages,
 ) -> Result<AxolImportTarget, String> {
     if path.starts_with("./") {
         return Err(
             "'./' is not allowed in import paths: import from the project root with '/...'"
                 .to_string(),
         );
+    }
+
+    // Before the other rules, whose advice does not fit a library.
+    if let Some((library, _)) = path.strip_prefix('@').and_then(|rest| rest.split_once('/')) {
+        let library = if library.is_empty() { "name" } else { library };
+
+        return Err(format!("a library is imported whole: write \"@{library}\""));
     }
 
     if path.ends_with(".fire") {
@@ -171,7 +188,9 @@ pub fn resolve_import(
         );
     }
 
-    let rest = if let Some(rest) = path.strip_prefix('/') {
+    let is_library = path.starts_with('@');
+
+    let rest = if let Some(rest) = path.strip_prefix(['/', '@']) {
         rest
     } else if path.contains('/') {
         return Err("a local import path must start with '/' (the project root)".to_string());
@@ -181,10 +200,35 @@ pub fn resolve_import(
         return Ok(AxolImportTarget::Std(path.to_string()));
     };
 
-    let (root, entry) = match scope {
-        AxolImportScope::SingleFile => return Err(NEEDS_PROJECT.to_string()),
-        AxolImportScope::Project { root, entry } => (root, entry),
+    let package = match &importer.package {
+        Some(package) => package,
+        None => return Err(NEEDS_PROJECT.to_string()),
     };
+
+    if is_library {
+        if rest.is_empty() {
+            return Err("'@' needs the name of a library: write \"@name\"".to_string());
+        }
+
+        return match packages.library(rest, package) {
+            Ok((package, file)) => Ok(AxolImportTarget::Local { file, package }),
+            Err(problem) => Err(problem),
+        };
+    }
+
+    match resolve_file(rest, &importer.file, package) {
+        Ok(file) => Ok(AxolImportTarget::Local {
+            file,
+            package: package.clone(),
+        }),
+        Err(problem) => Err(problem),
+    }
+}
+
+/// The canonical file that `/{rest}` names in `package`, for the file
+/// `importer` of that package.
+fn resolve_file(rest: &str, importer: &Path, package: &AxolPackage) -> Result<PathBuf, String> {
+    let root = &package.root;
 
     let parts: Vec<&str> = if rest.is_empty() {
         Vec::new()
@@ -205,7 +249,7 @@ pub fn resolve_import(
         let module = root.join(MODULE_FILE);
 
         return if module.is_file() {
-            importable(&module, entry).map(AxolImportTarget::Local)
+            package.importable(&module)
         } else {
             Err(format!(
                 "the project exports nothing: no {MODULE_FILE} in '{}'",
@@ -232,7 +276,7 @@ pub fn resolve_import(
         }
 
         (true, false) => {
-            let file = match importable(&as_file, entry) {
+            let file = match package.importable(&as_file) {
                 Ok(file) => file,
                 Err(problem) => return Err(problem),
             };
@@ -247,7 +291,7 @@ pub fn resolve_import(
                 ));
             }
 
-            return Ok(AxolImportTarget::Local(file));
+            return Ok(file);
         }
 
         (false, true) => as_folder,
@@ -260,17 +304,7 @@ pub fn resolve_import(
         }
     };
 
-    importable(&target, entry).map(AxolImportTarget::Local)
-}
-
-/// The canonical path of a module file, which must not be the entry file
-/// (reached through a symbolic link included).
-fn importable(path: &Path, entry: &Path) -> Result<PathBuf, String> {
-    match fs::canonicalize(path) {
-        Ok(path) if path == entry => Err("the entry file can't be imported".to_string()),
-        Ok(path) => Ok(path),
-        Err(e) => Err(format!("cannot open '{}': {e}", path.to_string_lossy())),
-    }
+    package.importable(&target)
 }
 
 /// The module value of a loaded unit: its globals, without the names that
@@ -323,12 +357,13 @@ fn cache_unit(cache: &AxolImportCache, path: &Path, unit: &FireUnit, loaded: boo
     cache.borrow_mut().insert(path.to_path_buf(), entry);
 }
 
-/// Loads a local module (`path` is canonical), runs its init once and
+/// Loads a local module (`path` is canonical) of `package`, runs its init once and
 /// returns its exported names as a module. Later imports of the same file
 /// reuse the cached unit while the file is unchanged.
 fn import_local_module(
     ctx: &mut FireNativeFunctionCallContext,
     path: &Path,
+    package: Rc<AxolPackage>,
     imports: &Rc<AxolImports>,
 ) -> Result<FireBindedCell, FireError> {
     let modified = modified_time(path);
@@ -363,7 +398,12 @@ fn import_local_module(
 
     let source_id = imports.error_sources.get_or_insert_path(path);
 
-    let prelude = match prelude_for(ctx.env_mut(), imports, path.to_path_buf()) {
+    let importer = AxolImporter {
+        file: path.to_path_buf(),
+        package: Some(package),
+    };
+
+    let prelude = match prelude_for(ctx.env_mut(), imports, importer) {
         Ok(prelude) => prelude,
         Err(e) => return Err(e),
     };
@@ -406,7 +446,7 @@ fn import_local_module(
 mod tests {
     use super::*;
 
-    fn project(name: &str, files: &[&str]) -> (PathBuf, AxolImportScope) {
+    fn project(name: &str, files: &[&str]) -> (PathBuf, Rc<AxolPackage>) {
         let root =
             std::env::temp_dir().join(format!("axol-import-unit-{name}-{}", std::process::id()));
 
@@ -422,43 +462,57 @@ mod tests {
 
         let entry = root.join("main.fire");
 
-        (root.clone(), AxolImportScope::Project { root, entry })
+        let package = AxolPackage {
+            dir: root.clone(),
+            root: root.clone(),
+            entry,
+            dependencies: Vec::new(),
+        };
+
+        (root, Rc::new(package))
     }
 
-    fn resolve(path: &str, importer: &Path, scope: &AxolImportScope) -> Result<PathBuf, String> {
-        match resolve_import(path, importer, scope) {
-            Ok(AxolImportTarget::Local(file)) => Ok(file),
+    fn resolve(path: &str, file: &Path, package: &Rc<AxolPackage>) -> Result<PathBuf, String> {
+        let importer = AxolImporter {
+            file: file.to_path_buf(),
+            package: Some(package.clone()),
+        };
+
+        match resolve_import(path, &importer, &AxolPackages::default()) {
+            Ok(AxolImportTarget::Local { file, .. }) => Ok(file),
             Ok(other) => Err(format!("{other:?}")),
             Err(problem) => Err(problem),
         }
     }
 
+    fn resolve_in_single_file(path: &str) -> Result<AxolImportTarget, String> {
+        let importer = AxolImporter {
+            file: PathBuf::from("/p/main.fire"),
+            package: None,
+        };
+
+        resolve_import(path, &importer, &AxolPackages::default())
+    }
+
     #[test]
     fn std_names_have_no_slash() {
-        let importer = Path::new("/p/mod.fire");
-
         assert_eq!(
-            resolve_import("io", importer, &AxolImportScope::SingleFile),
+            resolve_in_single_file("io"),
             Ok(AxolImportTarget::Std("io".into()))
         );
-        assert!(resolve_import("a/b", importer, &AxolImportScope::SingleFile).is_err());
+        assert!(resolve_in_single_file("a/b").is_err());
     }
 
     #[test]
     fn single_files_have_no_local_imports() {
-        let importer = Path::new("/p/main.fire");
-
-        for path in ["/x", "/x/y", "/"] {
-            assert_eq!(
-                resolve_import(path, importer, &AxolImportScope::SingleFile),
-                Err(NEEDS_PROJECT.to_string())
-            );
+        for path in ["/x", "/x/y", "/", "@x"] {
+            assert_eq!(resolve_in_single_file(path), Err(NEEDS_PROJECT.to_string()));
         }
     }
 
     #[test]
     fn files_and_folders() {
-        let (root, scope) = project(
+        let (root, package) = project(
             "files",
             &[
                 "main.fire",
@@ -470,29 +524,32 @@ mod tests {
         );
         let entry = root.join("main.fire");
 
-        assert_eq!(resolve("/util", &entry, &scope), Ok(root.join("util.fire")));
         assert_eq!(
-            resolve("/shapes", &entry, &scope),
+            resolve("/util", &entry, &package),
+            Ok(root.join("util.fire"))
+        );
+        assert_eq!(
+            resolve("/shapes", &entry, &package),
             Ok(root.join("shapes/mod.fire"))
         );
-        assert_eq!(resolve("/", &entry, &scope), Ok(root.join("mod.fire")));
+        assert_eq!(resolve("/", &entry, &package), Ok(root.join("mod.fire")));
 
         // From inside the folder, its files are reachable.
         let shapes = root.join("shapes/mod.fire");
         assert_eq!(
-            resolve("/shapes/circle", &shapes, &scope),
+            resolve("/shapes/circle", &shapes, &package),
             Ok(root.join("shapes/circle.fire"))
         );
 
         // Root files belong to the root folder only.
-        let error = resolve("/util", &shapes, &scope).unwrap_err();
+        let error = resolve("/util", &shapes, &package).unwrap_err();
         assert!(
             error.contains("util.fire is private to its folder"),
             "{error}"
         );
 
         // From another folder, they are not.
-        let error = resolve("/shapes/circle", &entry, &scope).unwrap_err();
+        let error = resolve("/shapes/circle", &entry, &package).unwrap_err();
         assert!(
             error.contains("circle.fire is private to its folder"),
             "{error}"
@@ -501,7 +558,7 @@ mod tests {
 
     #[test]
     fn rejected_paths() {
-        let (root, scope) = project("rejected", &["main.fire", "x.fire", "x/mod.fire"]);
+        let (root, package) = project("rejected", &["main.fire", "x.fire", "x/mod.fire"]);
         let entry = root.join("main.fire");
 
         let cases = [
@@ -517,11 +574,17 @@ mod tests {
             ("/./x", "empty or '.' part"),
             ("x/y", "must start with '/'"),
             ("/main", "the entry file can't be imported"),
+            ("@", "needs the name of a library"),
+            ("@/x", "imported whole: write \"@name\""),
+            ("@lib/x", "a library is imported whole: write \"@lib\""),
+            ("@lib/../x.fire", "imported whole: write \"@lib\""),
+            ("@lib.fire", "never end in .fire: write \"@lib\""),
+            ("@lib", "library 'lib' is not in the [dependencies] of"),
             ("/", "the project exports nothing: no mod.fire in"),
         ];
 
         for (path, expected) in cases {
-            let error = resolve(path, &entry, &scope).unwrap_err();
+            let error = resolve(path, &entry, &package).unwrap_err();
             assert!(error.contains(expected), "{path}: {error}");
         }
     }

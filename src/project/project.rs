@@ -4,17 +4,23 @@
 //! name = "hello"
 //! version = "0.1.0"
 //! entry = "src/main.fire"   # optional, this by default
+//!
+//! [dependencies]            # optional, see `dependency`
+//! util = { path = "../util" }
 //! ```
 //!
 //! The program starts at the entry file, which declares `func main`. The
 //! folder holding it is the root of `/...` imports. A `mod.fire` in that
 //! folder is something else, and optional: what the project exports as a
 //! library.
-//! The manifest is read by a small parser of `key = "string"` lines: the
-//! fields are few and the project depends on no TOML crate.
+//!
+//! The manifest is read by a small parser, one line at a time: the fields are
+//! few and the project depends on no TOML crate.
 
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+
+use super::dependency::{AxolDependency, parse_dependency};
 
 /// The manifest's file name.
 pub const MANIFEST: &str = "axol.toml";
@@ -23,6 +29,9 @@ pub const MANIFEST: &str = "axol.toml";
 pub const MODULE_FILE: &str = "mod.fire";
 
 const DEFAULT_ENTRY: &str = "src/main.fire";
+
+/// What a new library exports: the `mod.fire` next to the default entry.
+const DEFAULT_MODULE: &str = "src/mod.fire";
 
 /// The entry's usual name, suggested when `entry` names a folder.
 const ENTRY_FILE_NAME: &str = "main.fire";
@@ -42,6 +51,7 @@ pub struct AxolManifest {
     pub version: String,
     /// The entry file, relative to the root.
     pub entry: String,
+    pub dependencies: Vec<AxolDependency>,
 }
 
 impl AxolProject {
@@ -58,11 +68,36 @@ pub fn parse_manifest(text: &str) -> Result<AxolManifest, String> {
     let mut version = None;
     let mut entry = None;
 
+    // `None` before the `[dependencies]` line.
+    let mut dependencies: Option<Vec<AxolDependency>> = None;
+
     for (index, raw_line) in text.lines().enumerate() {
         let line_number = index + 1;
         let line = strip_comment(raw_line).trim();
 
         if line.is_empty() {
+            continue;
+        }
+
+        if line.starts_with('[') {
+            let section = line
+                .strip_prefix('[')
+                .and_then(|rest| rest.strip_suffix(']'))
+                .map(str::trim);
+
+            if section != Some("dependencies") {
+                return Err(format!(
+                    "line {line_number}: unknown section '{line}' (the only one is [dependencies])"
+                ));
+            }
+
+            if dependencies.is_some() {
+                return Err(format!(
+                    "line {line_number}: section [dependencies] appears twice"
+                ));
+            }
+
+            dependencies = Some(Vec::new());
             continue;
         }
 
@@ -75,6 +110,22 @@ pub fn parse_manifest(text: &str) -> Result<AxolManifest, String> {
                 ));
             }
         };
+
+        if let Some(dependencies) = &mut dependencies {
+            let dependency = match parse_dependency(key, value) {
+                Ok(dependency) => dependency,
+                Err(problem) => return Err(format!("line {line_number}: {problem}")),
+            };
+
+            if dependencies.iter().any(|known| known.name == key) {
+                return Err(format!(
+                    "line {line_number}: dependency '{key}' is set twice"
+                ));
+            }
+
+            dependencies.push(dependency);
+            continue;
+        }
 
         let value = match parse_string(value) {
             Some(value) => value,
@@ -122,6 +173,7 @@ pub fn parse_manifest(text: &str) -> Result<AxolManifest, String> {
         name,
         version,
         entry,
+        dependencies: dependencies.unwrap_or_default(),
     })
 }
 
@@ -151,25 +203,30 @@ fn strip_comment(line: &str) -> &str {
 
 /// A double-quoted string with `\"` and `\\` escapes.
 fn parse_string(value: &str) -> Option<String> {
-    let inner = value.strip_prefix('"')?.strip_suffix('"')?;
-    let mut out = String::new();
-    let mut chars = inner.chars();
+    match take_string(value) {
+        Some((text, "")) => Some(text),
+        _ => None,
+    }
+}
 
-    while let Some(c) = chars.next() {
-        match c {
+/// The double-quoted string `text` starts with, and what comes after it.
+pub(super) fn take_string(text: &str) -> Option<(String, &str)> {
+    let mut chars = text.strip_prefix('"')?.chars();
+    let mut out = String::new();
+
+    loop {
+        match chars.next()? {
             '\\' => match chars.next()? {
                 '"' => out.push('"'),
                 '\\' => out.push('\\'),
                 _ => return None,
             },
 
-            '"' => return None,
+            '"' => return Some((out, chars.as_str())),
 
             c => out.push(c),
         }
     }
-
-    Some(out)
 }
 
 /// The entry is a `.fire` file inside the project (`root`), but not a
@@ -274,6 +331,36 @@ pub fn find_project(start: &Path) -> Result<AxolProject, String> {
 /// `name/src/main.fire` with a `main` that prints `Hello, world!`. Returns
 /// the project's folder.
 pub fn create_project(parent: &Path, name: &str) -> Result<PathBuf, String> {
+    create(
+        parent,
+        name,
+        &format!("entry = \"{DEFAULT_ENTRY}\"\n"),
+        DEFAULT_ENTRY,
+        "import(\"io\") as io;\n\nfunc main() {\n    io:println(\"Hello, world!\");\n}\n",
+    )
+}
+
+/// Creates the library `name` in `parent`: `name/axol.toml` and
+/// `name/src/mod.fire` with an example function. Returns its folder.
+pub fn create_library(parent: &Path, name: &str) -> Result<PathBuf, String> {
+    create(
+        parent,
+        name,
+        "",
+        DEFAULT_MODULE,
+        "// What the library exports: every name declared here, except those that\n// start with `_`.\n\nfunc greet(name) {\n    return \"Hello, \" .. name .. \"!\";\n}\n",
+    )
+}
+
+/// Creates the folder `name` in `parent` with an `axol.toml`, which ends with
+/// the lines `fields`, and the source file `file`.
+fn create(
+    parent: &Path,
+    name: &str,
+    fields: &str,
+    file: &str,
+    source: &str,
+) -> Result<PathBuf, String> {
     let valid = !name.is_empty()
         && name != "."
         && name != ".."
@@ -292,12 +379,11 @@ pub fn create_project(parent: &Path, name: &str) -> Result<PathBuf, String> {
         return Err(format!("'{}' already exists", root.to_string_lossy()));
     }
 
-    let manifest = format!("name = \"{name}\"\nversion = \"0.1.0\"\nentry = \"{DEFAULT_ENTRY}\"\n");
-    let main = "import(\"io\") as io;\n\nfunc main() {\n    io:println(\"Hello, world!\");\n}\n";
+    let manifest = format!("name = \"{name}\"\nversion = \"0.1.0\"\n{fields}");
 
     let result = fs::create_dir_all(root.join("src"))
         .and_then(|()| fs::write(root.join(MANIFEST), manifest))
-        .and_then(|()| fs::write(root.join(DEFAULT_ENTRY), main));
+        .and_then(|()| fs::write(root.join(file), source));
 
     match result {
         Ok(()) => Ok(root),
@@ -311,6 +397,7 @@ pub fn create_project(parent: &Path, name: &str) -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::project::{AxolDependencySource, AxolGitReference};
 
     #[test]
     fn parses_a_manifest() {
@@ -325,6 +412,7 @@ mod tests {
                 name: "hello".into(),
                 version: "0.1.0".into(),
                 entry: "app/start.fire".into(),
+                dependencies: Vec::new(),
             }
         );
     }
@@ -350,13 +438,84 @@ mod tests {
                 "must be a string in double quotes",
             ),
             ("name = \"a\"\nname = \"b\"", "'name' is set twice"),
-            ("[package]", "expected 'key = \"value\"'"),
+            ("name", "line 1: expected 'key = \"value\"'"),
+            ("[package]", "line 1: unknown section '[package]'"),
+            ("[[dependencies]]", "unknown section '[[dependencies]]'"),
+            ("[dependencies", "unknown section '[dependencies'"),
+            (
+                "[dependencies]\n\n[dependencies]",
+                "line 3: section [dependencies] appears twice",
+            ),
+            (
+                "[dependencies]\nname = \"a\"",
+                "line 2: dependency 'name': expected '{ field = \"value\", ... }' (name, version and entry go before",
+            ),
+            (
+                "[dependencies]\na = { path = \"x\" }\na = { path = \"y\" }",
+                "line 3: dependency 'a' is set twice",
+            ),
+            (
+                "[dependencies]\n# comment\na = { pth = \"x\" }",
+                "line 3: dependency 'a': unknown field 'pth'",
+            ),
+            (
+                "[dependencies]\nA = { path = \"x\" }",
+                "line 2: invalid dependency name 'A'",
+            ),
+            (
+                "[dependencies]\na = { path = \"x\" }",
+                "missing field 'name'",
+            ),
         ];
 
         for (text, expected) in cases {
             let error = parse_manifest(text).unwrap_err();
             assert!(error.contains(expected), "{text:?}: {error}");
         }
+    }
+
+    #[test]
+    fn parses_dependencies() {
+        let manifest = parse_manifest(
+            r##"name = "jogo"
+version = "0.1.0"
+
+[dependencies]  # libraries
+vec2   = { git = "github:joeCavZero/vec2", version = "v1.0.0" }
+fisica = { git = "https://gitlab.com/ana/fisica.git", branch = "main" } # physics
+
+util   = { path = "../a, b} #1" }
+"##,
+        )
+        .unwrap();
+
+        let git = |name: &str, url: &str, reference| AxolDependency {
+            name: name.into(),
+            source: AxolDependencySource::Git {
+                url: url.into(),
+                reference,
+            },
+        };
+
+        assert_eq!(
+            manifest.dependencies,
+            [
+                git(
+                    "vec2",
+                    "github:joeCavZero/vec2",
+                    AxolGitReference::Version("v1.0.0".into())
+                ),
+                git(
+                    "fisica",
+                    "https://gitlab.com/ana/fisica.git",
+                    AxolGitReference::Branch("main".into())
+                ),
+                AxolDependency {
+                    name: "util".into(),
+                    source: AxolDependencySource::Path("../a, b} #1".into()),
+                },
+            ]
+        );
     }
 
     #[test]

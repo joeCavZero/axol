@@ -1,0 +1,21 @@
+// What `import("@vec2")` gives. There is no main.fire: this project only
+// exports, so `axol run` has nothing to run here.
+
+// `/` is the root of this library, not of the project that imports it.
+import("/format") as _format;
+
+type Vec2 {
+    var x: int;
+    var y: int;
+
+    func __new(x, y) { return Vec2:{x = x, y = y}; }
+    func __string(self) { return _format:pair(self.x, self.y); }
+}
+
+func add(a, b) {
+    return Vec2(a.x + b.x, a.y + b.y);
+}
+
+func length_squared(v) {
+    return v.x * v.x + v.y * v.y;
+}

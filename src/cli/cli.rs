@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use crate::debug::error::{format_message, stderr_wants_color};
 use crate::execute::*;
-use crate::project::{create_project, find_project};
+use crate::project::{create_library, create_project, find_project, is_dependency_name};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum AxolCLI {
@@ -14,8 +14,10 @@ pub enum AxolCLI {
         /// Passed to the program as `os:args()`.
         args: Vec<String>,
     },
-    /// `axol new <name>` creates a project.
+    /// `axol new <name>` creates a project; `axol new --lib <name>`, a
+    /// library.
     New {
+        lib: bool,
         name: Option<String>,
     },
     Version,
@@ -69,15 +71,18 @@ impl AxolCLI {
                 }
             }
 
-            Self::New { name } => {
+            Self::New { lib, name } => {
                 let name = match name {
                     Some(name) => name,
 
                     None => {
-                        eprintln!(
-                            "{}",
-                            format_message("missing project name (usage: axol new <name>)")
-                        );
+                        let problem = if *lib {
+                            "missing library name (usage: axol new --lib <name>)"
+                        } else {
+                            "missing project name (usage: axol new <name>)"
+                        };
+
+                        eprintln!("{}", format_message(problem));
                         return 1;
                     }
                 };
@@ -94,7 +99,27 @@ impl AxolCLI {
                     }
                 };
 
-                match create_project(&cwd, name) {
+                let created = if *lib {
+                    create_library(&cwd, name)
+                } else {
+                    create_project(&cwd, name)
+                };
+
+                match created {
+                    Ok(_) if *lib => {
+                        // The folder's name may not be a valid one there.
+                        let dependency = if is_dependency_name(name) {
+                            name
+                        } else {
+                            "lib"
+                        };
+
+                        println!(
+                            "Created library '{name}'. To use it, add to the axol.toml of a project next to it:\n    [dependencies]\n    {dependency} = {{ path = \"../{name}\" }}\nand import it with import(\"@{dependency}\")"
+                        );
+                        0
+                    }
+
                     Ok(_) => {
                         println!(
                             "Created project '{name}'. Run it with:\n    cd {name}\n    axol run"
@@ -175,16 +200,19 @@ fn parse_run(mut args: impl Iterator<Item = String>) -> AxolCLI {
     }
 }
 
-/// Parses the arguments after `new`: exactly one name.
-fn parse_new(mut args: impl Iterator<Item = String>) -> AxolCLI {
-    let name = args.next();
+/// Parses the arguments after `new`: exactly one name, after `--lib` for a
+/// library.
+fn parse_new(args: impl Iterator<Item = String>) -> AxolCLI {
+    let mut args = args.peekable();
+    let lib = args.next_if(|arg| arg == "--lib").is_some();
 
-    match (&name, args.next()) {
+    match (args.next(), args.next()) {
         (Some(name), None) if !name.starts_with('-') => AxolCLI::New {
-            name: Some(name.clone()),
+            lib,
+            name: Some(name),
         },
 
-        (None, None) => AxolCLI::New { name: None },
+        (None, None) => AxolCLI::New { lib, name: None },
 
         _ => AxolCLI::Help,
     }
@@ -205,6 +233,9 @@ USAGE:
 COMMANDS:
     new <name>                    Create a project: <name>/axol.toml and
                                   <name>/src/main.fire
+    new --lib <name>              Create a library: <name>/axol.toml and
+                                  <name>/src/mod.fire. Projects list it in
+                                  [dependencies] and import it as \"@name\"
     run                           Run the project around the current folder
                                   (looks for axol.toml upwards; calls main
                                   of its entry file, src/main.fire by default)
@@ -261,10 +292,33 @@ mod tests {
         assert_eq!(
             parse(&["new", "hello"]),
             AxolCLI::New {
+                lib: false,
                 name: Some("hello".into())
             }
         );
-        assert_eq!(parse(&["new"]), AxolCLI::New { name: None });
+        assert_eq!(
+            parse(&["new", "--lib", "hello"]),
+            AxolCLI::New {
+                lib: true,
+                name: Some("hello".into())
+            }
+        );
+        assert_eq!(
+            parse(&["new"]),
+            AxolCLI::New {
+                lib: false,
+                name: None
+            }
+        );
+        assert_eq!(
+            parse(&["new", "--lib"]),
+            AxolCLI::New {
+                lib: true,
+                name: None
+            }
+        );
+        assert_eq!(parse(&["new", "--lib", "a", "b"]), AxolCLI::Help);
+        assert_eq!(parse(&["new", "--lib", "--lib"]), AxolCLI::Help);
         assert_eq!(parse(&["new", "a", "b"]), AxolCLI::Help);
         assert_eq!(parse(&["new", "--x"]), AxolCLI::Help);
     }

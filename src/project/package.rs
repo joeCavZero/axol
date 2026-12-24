@@ -1,0 +1,178 @@
+//! Packages: a project as its files see it. Every file of a running program
+//! belongs to one package, the program's own project or a library, and its
+//! `/...` and `@name` imports are resolved there.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use super::dependency::{AxolDependency, AxolDependencySource};
+use super::project::{AxolProject, MANIFEST, MODULE_FILE, load_project};
+
+/// A project whose files can be imported.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AxolPackage {
+    /// The folder of the `axol.toml`, canonical.
+    pub dir: PathBuf,
+
+    /// Where `/...` imports start: the folder of the entry file. Canonical,
+    /// if it exists.
+    pub root: PathBuf,
+
+    /// The entry file, which can't be imported. Canonical, if it exists: a
+    /// library may have none.
+    pub entry: PathBuf,
+
+    pub dependencies: Vec<AxolDependency>,
+}
+
+impl AxolPackage {
+    pub fn new(project: &AxolProject) -> Result<Self, String> {
+        let dir = match fs::canonicalize(&project.root) {
+            Ok(dir) => dir,
+
+            Err(e) => {
+                return Err(format!(
+                    "failed to open '{}': {e}",
+                    project.root.to_string_lossy()
+                ));
+            }
+        };
+
+        let entry = dir.join(&project.manifest.entry);
+        let root = entry.parent().unwrap_or(&dir).to_path_buf();
+
+        Ok(Self {
+            root: fs::canonicalize(&root).unwrap_or(root),
+            entry: fs::canonicalize(&entry).unwrap_or(entry),
+            dependencies: project.manifest.dependencies.clone(),
+            dir,
+        })
+    }
+
+    /// The canonical path of a file this package may import: one of its own,
+    /// once symbolic links are resolved, and not its entry file.
+    pub fn importable(&self, path: &Path) -> Result<PathBuf, String> {
+        let file = match fs::canonicalize(path) {
+            Ok(file) => file,
+            Err(e) => return Err(format!("cannot open '{}': {e}", path.to_string_lossy())),
+        };
+
+        if file == self.entry {
+            return Err("the entry file can't be imported".to_string());
+        }
+
+        if !file.starts_with(&self.dir) {
+            return Err(format!(
+                "'{}' is outside the project folder '{}'",
+                file.to_string_lossy(),
+                self.dir.to_string_lossy()
+            ));
+        }
+
+        // A project kept inside this one is still another package: its files
+        // must always resolve their imports there, so they are only reached
+        // as a library.
+        let inner = file
+            .ancestors()
+            .skip(1)
+            .take_while(|dir| *dir != self.dir)
+            .find(|dir| dir.join(MANIFEST).is_file());
+
+        match inner {
+            Some(inner) => Err(format!(
+                "'{}' belongs to another project, '{}': add it to [dependencies] and import it with '@name'",
+                file.to_string_lossy(),
+                inner.to_string_lossy()
+            )),
+
+            None => Ok(file),
+        }
+    }
+}
+
+/// The packages of a run, by canonical folder: a library reached by two
+/// paths is one package.
+#[derive(Debug, Default)]
+pub struct AxolPackages {
+    loaded: RefCell<HashMap<PathBuf, Rc<AxolPackage>>>,
+}
+
+impl AxolPackages {
+    pub fn insert(&self, package: AxolPackage) -> Rc<AxolPackage> {
+        let package = Rc::new(package);
+
+        self.loaded
+            .borrow_mut()
+            .insert(package.dir.clone(), package.clone());
+
+        package
+    }
+
+    /// The library that `importer` calls `name`, and its canonical
+    /// `mod.fire`.
+    pub fn library(
+        &self,
+        name: &str,
+        importer: &AxolPackage,
+    ) -> Result<(Rc<AxolPackage>, PathBuf), String> {
+        let dependency = match importer.dependencies.iter().find(|d| d.name == name) {
+            Some(dependency) => dependency,
+
+            None => {
+                return Err(format!(
+                    "library '{name}' is not in the [dependencies] of '{}'",
+                    importer.dir.join(MANIFEST).to_string_lossy()
+                ));
+            }
+        };
+
+        let package = match &dependency.source {
+            AxolDependencySource::Git { .. } => {
+                return Err("git libraries are not supported yet".to_string());
+            }
+
+            AxolDependencySource::Path(path) => match self.open(name, &importer.dir.join(path)) {
+                Ok(package) => package,
+                Err(problem) => return Err(problem),
+            },
+        };
+
+        let module = package.root.join(MODULE_FILE);
+
+        if !module.is_file() {
+            return Err(format!(
+                "library '{name}' exports nothing: no {MODULE_FILE} in '{}'",
+                package.root.to_string_lossy()
+            ));
+        }
+
+        match package.importable(&module) {
+            Ok(module) => Ok((package, module)),
+            Err(problem) => Err(format!("library '{name}': {problem}")),
+        }
+    }
+
+    /// The package whose `axol.toml` is in `dir`, read once.
+    fn open(&self, name: &str, dir: &Path) -> Result<Rc<AxolPackage>, String> {
+        let dir = fs::canonicalize(dir).unwrap_or(dir.to_path_buf());
+
+        if let Some(package) = self.loaded.borrow().get(&dir) {
+            return Ok(package.clone());
+        }
+
+        if !dir.join(MANIFEST).is_file() {
+            return Err(format!(
+                "library '{name}' not found: no {MANIFEST} in '{}'",
+                dir.to_string_lossy()
+            ));
+        }
+
+        match load_project(&dir).and_then(|project| AxolPackage::new(&project)) {
+            Ok(package) => Ok(self.insert(package)),
+            Err(problem) => Err(format!("library '{name}': {problem}")),
+        }
+    }
+}

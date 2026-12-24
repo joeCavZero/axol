@@ -7,8 +7,8 @@ use std::rc::Rc;
 use fire::prelude::*;
 
 use crate::debug::error::{FireErrorSources, format_fire_error_with_env, format_message};
-use crate::project::{AxolProject, MODULE_FILE};
-use crate::standard::import::{self, AxolImportScope, AxolImports};
+use crate::project::{AxolPackage, AxolPackages, AxolProject, MODULE_FILE};
+use crate::standard::import::{self, AxolImporter, AxolImports};
 use crate::standard::standard;
 
 /// What `axol run` runs. Either way the entry file only holds declarations:
@@ -44,23 +44,23 @@ pub fn execute_with_env(
     target: &AxolTarget,
     options: &AxolRunOptions,
 ) -> Result<(), String> {
-    let (entry_path, scope) = match target {
+    let (entry_path, package) = match target {
         AxolTarget::Project(project) => match project_entry(project) {
-            Ok(found) => found,
+            Ok((entry_path, package)) => (entry_path, Some(package)),
             Err(e) => return Err(format_message(&e)),
         },
 
         AxolTarget::File(file) => match single_file_entry(file) {
-            Ok(entry_path) => (entry_path, AxolImportScope::SingleFile),
+            Ok(entry_path) => (entry_path, None),
             Err(e) => return Err(format_message(&e)),
         },
     };
 
     // Paths in errors are relative to the project root, or to the current
     // folder for a single file.
-    let base = match target {
-        AxolTarget::Project(project) => fs::canonicalize(&project.root).ok(),
-        AxolTarget::File(_) => match std::env::current_dir() {
+    let base = match &package {
+        Some(package) => Some(package.dir.clone()),
+        None => match std::env::current_dir() {
             Ok(cwd) => fs::canonicalize(cwd).ok(),
             Err(_) => None,
         },
@@ -82,15 +82,22 @@ pub fn execute_with_env(
         }
     };
 
+    let packages = AxolPackages::default();
+
+    let entry_importer = AxolImporter {
+        file: entry_path.clone(),
+        package: package.map(|package| packages.insert(package)),
+    };
+
     let imports = Rc::new(AxolImports {
         base: base_unit,
         std_registry,
         cache: RefCell::new(HashMap::new()),
         error_sources: error_sources.clone(),
-        scope,
+        packages,
     });
 
-    let prelude = match import::prelude_for(&mut fire, &imports, entry_path.clone()) {
+    let prelude = match import::prelude_for(&mut fire, &imports, entry_importer) {
         Ok(prelude) => prelude,
 
         Err(e) => {
@@ -154,9 +161,9 @@ fn declares_main(fire: &FireEnv, unit: &FireUnit) -> bool {
         .any(|(name, _)| fire.get_pooled_name(*name).map(String::as_str) == Some("main"))
 }
 
-/// The entry file of a project, in its canonical folder, and the project's
-/// import scope.
-fn project_entry(project: &AxolProject) -> Result<(PathBuf, AxolImportScope), String> {
+/// The entry file of a project, in its canonical folder, and the project as
+/// a package.
+fn project_entry(project: &AxolProject) -> Result<(PathBuf, AxolPackage), String> {
     let file = project.entry_file();
     let shown = file.to_string_lossy();
 
@@ -178,13 +185,9 @@ fn project_entry(project: &AxolProject) -> Result<(PathBuf, AxolImportScope), St
         ));
     }
 
-    match (fs::canonicalize(dir), fs::canonicalize(&file)) {
-        (Ok(root), Ok(entry)) => Ok((
-            root.join(file_name),
-            AxolImportScope::Project { root, entry },
-        )),
-
-        (Err(e), _) | (_, Err(e)) => Err(format!("failed to open '{shown}': {e}")),
+    match AxolPackage::new(project) {
+        Ok(package) => Ok((package.root.join(file_name), package)),
+        Err(e) => Err(e),
     }
 }
 

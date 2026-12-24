@@ -1,0 +1,15 @@
+import("io") as io;
+
+// A library of [dependencies] in axol.toml: loads the mod.fire of vec2/src.
+import("@vec2") as vec2;
+
+// This project's own format.fire. vec2 has one too: each project gets its own.
+import("/format") as format;
+
+func main() {
+    var position = vec2:Vec2(1, 2);
+    var speed = vec2:Vec2(3, 4);
+
+    io:println(format:line("position", vec2:add(position, speed)));
+    io:println(format:line("speed squared", vec2:length_squared(speed)));
+}

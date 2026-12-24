@@ -1,17 +1,23 @@
 mod common;
 
 use std::fs;
+use std::path::{Path, PathBuf};
 
 use common::*;
 
 // ---------------------------------------------------------------- examples
 
-/// The example folders that are projects (hold an `axol.toml`).
-fn example_projects() -> Vec<std::path::PathBuf> {
-    let mut projects: Vec<_> = fs::read_dir(examples_dir())
+/// The folders under `dir` that are projects (hold an `axol.toml`).
+fn projects_in(dir: &Path) -> Vec<PathBuf> {
+    if dir.join("axol.toml").is_file() {
+        return vec![dir.to_path_buf()];
+    }
+
+    let mut projects: Vec<_> = fs::read_dir(dir)
         .expect("failed to read examples")
         .map(|entry| entry.expect("failed to read examples entry").path())
-        .filter(|path| path.join("axol.toml").is_file())
+        .filter(|path| path.is_dir())
+        .flat_map(|path| projects_in(&path))
         .collect();
 
     projects.sort();
@@ -20,7 +26,7 @@ fn example_projects() -> Vec<std::path::PathBuf> {
 
 #[test]
 fn every_example_runs() {
-    let projects = example_projects();
+    let projects = projects_in(&examples_dir());
     let mut ran = 0;
 
     // Single files: every .fire outside a project with a main.
@@ -40,6 +46,12 @@ fn every_example_runs() {
     }
 
     for project in &projects {
+        // A library has nothing to run; the projects using it load it.
+        if !project.join("src/main.fire").is_file() {
+            assert!(project.join("src/mod.fire").is_file(), "{project:?}");
+            continue;
+        }
+
         assert_clean_success(&run_project_in(project, &[]));
         ran += 1;
     }
@@ -71,6 +83,14 @@ fn project_example_prints_areas() {
 
     assert_clean_success(&output);
     assert_eq!(stdout(&output), expected);
+}
+
+#[test]
+fn libraries_example_uses_a_library() {
+    let output = run_project_in(&examples_dir().join("libraries/game"), &[]);
+
+    assert_clean_success(&output);
+    assert_eq!(stdout(&output), "position: (4, 6)\nspeed squared: 25\n");
 }
 
 // ---------------------------------------------------------------- run
