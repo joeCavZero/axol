@@ -1,0 +1,5 @@
+# Never node_modules: vscode-languageclient has to be in the package.
+.gitignore
+.vscodeignore
+package-lock.json
+*.vsix

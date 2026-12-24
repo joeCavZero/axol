@@ -1,0 +1,51 @@
+{
+  "name": "axol-vscode",
+  "displayName": "Axol",
+  "description": "Shows the errors of 'axol check' while you type Fire code.",
+  "version": "0.1.0",
+  "publisher": "fire-lang",
+  "license": "UNLICENSED",
+  "private": true,
+  "engines": {
+    "vscode": "^1.82.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Linters"
+  ],
+  "main": "./extension.js",
+  "extensionDependencies": [
+    "fire-lang.fire-highlighting"
+  ],
+  "activationEvents": [
+    "onLanguage:fire"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": true
+    }
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "axol.restartServer",
+        "title": "Restart Language Server",
+        "category": "Axol"
+      }
+    ],
+    "configuration": {
+      "title": "Axol",
+      "properties": {
+        "axol.path": {
+          "type": "string",
+          "default": "axol",
+          "scope": "machine",
+          "markdownDescription": "The `axol` program: a name to look for in the `PATH`, or a full path. A project can't change it: only your user settings (or those of the remote machine) count."
+        }
+      }
+    }
+  },
+  "dependencies": {
+    "vscode-languageclient": "9.0.1"
+  }
+}

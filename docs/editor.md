@@ -9,7 +9,47 @@ It only shows errors. There is no completion, hover or go to definition.
 ## Setting it up
 
 The editor must start `axol lsp` for `.fire` files and talk LSP with it on
-stdin and stdout. In Neovim (0.8 or newer), in `init.lua`:
+stdin and stdout.
+
+### VS Code
+
+Two extensions: `fire-highlighting`, from the Fire repository, knows the `.fire`
+files and their colors; `axol-vscode`, from this one, starts `axol lsp`. Neither
+is in the Marketplace: you build and install them, with Node.js and npm. With the
+`fire` and `axol` repositories side by side, and starting in the folder that
+holds both:
+
+```sh
+# 1. Axol: the program is axol/target/release/axol (axol.exe on Windows)
+cd axol
+cargo build --release
+
+# 2. The colors, first: the other extension needs them
+cd ../fire/fire-highlighting
+npx @vscode/vsce package --allow-missing-repository --skip-license
+code --install-extension fire-highlighting-0.1.0.vsix
+
+# 3. The errors
+cd ../../axol/axol-vscode
+npm install
+npx @vscode/vsce package --allow-missing-repository --skip-license
+code --install-extension axol-vscode-0.1.0.vsix
+```
+
+4. If VS Code was open, run `Developer: Reload Window`. In your user settings, set
+   `axol.path` to the full path of the program of step 1. It is not needed if the
+   `axol` in your `PATH` is a recent one: `axol help` must list `lsp`.
+
+After building Axol again, run `Axol: Restart Language Server`. On Windows, the
+server that is open keeps `cargo build` from replacing `axol.exe`: close VS Code
+before building, or set `axol.path` to a copy of the program.
+
+See the [README](../axol-vscode/README.md) of the extension for its settings and
+for what to do when no errors show up.
+
+### Neovim
+
+In Neovim 0.8 or newer, in `init.lua`:
 
 ```lua
 vim.filetype.add({ extension = { fire = "fire" } })
@@ -26,7 +66,9 @@ vim.api.nvim_create_autocmd("FileType", {
 })
 ```
 
-In Helix, in `languages.toml`:
+### Helix
+
+In `languages.toml`:
 
 ```toml
 [language-server.axol]
@@ -40,10 +82,10 @@ file-types = ["fire"]
 language-servers = ["axol"]
 ```
 
-VS Code only starts a language server from an extension, and there is none for
-Axol yet: the Fire extension only colors the code.
+### The log
 
-The server's log goes to stderr, which editors keep in their own LSP log.
+The server's log goes to stderr, which editors keep in their own LSP log. In VS
+Code it is the `Axol` channel of the Output panel.
 
 ## Which rules apply
 

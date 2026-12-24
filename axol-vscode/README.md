@@ -1,0 +1,78 @@
+# Axol for VS Code
+
+Shows the errors of `axol check` in `.fire` files while you type, before you
+save. Nothing of your program runs. It only shows errors: there is no
+completion, hover or go to definition. What it sees and what it does not is in
+`docs/editor.md`, in the Axol repository.
+
+The colors come from another extension, `fire-lang.fire-highlighting`, which this
+one needs.
+
+## Install
+
+You need Rust, Node.js with npm, and the `fire` and `axol` repositories side by
+side. Start in the folder that holds both.
+
+1. Build Axol. The program is `axol/target/release/axol` (`axol.exe` on Windows).
+
+   ```sh
+   cd axol
+   cargo build --release
+   ```
+
+2. Build and install the colors. They come **first**: they are not in the
+   Marketplace, and without them this extension does not start.
+
+   ```sh
+   cd ../fire/fire-highlighting
+   npx @vscode/vsce package --allow-missing-repository --skip-license
+   code --install-extension fire-highlighting-0.1.0.vsix
+   ```
+
+3. Build and install this extension. `npm install` is not optional: what it
+   downloads goes inside the package.
+
+   ```sh
+   cd ../../axol/axol-vscode
+   npm install
+   npx @vscode/vsce package --allow-missing-repository --skip-license
+   code --install-extension axol-vscode-0.1.0.vsix
+   ```
+
+4. If VS Code was open, run `Developer: Reload Window` from the Command Palette.
+
+5. Set `axol.path`, in your **user** settings, to the full path of the program of
+   step 1:
+
+   ```json
+   "axol.path": "/home/me/axol/target/release/axol"
+   ```
+
+   On Windows, `"C:\\Users\\me\\axol\\target\\release\\axol.exe"`. This step is not
+   needed if the `axol` in your `PATH` is a recent one: `axol help` must list `lsp`.
+
+## Settings and commands
+
+| Name                            | What it does                                                    |
+|---------------------------------|-----------------------------------------------------------------|
+| `axol.path`                     | the program to run: a name in the `PATH` (by default, `axol`) or a full path. Changing it restarts the server |
+| `Axol: Restart Language Server` | starts the server again, from the Command Palette               |
+
+A project can't set `axol.path`: opening a folder must not choose which program
+runs. In a `.vscode/settings.json` it is ignored.
+
+## After building Axol again
+
+Run `Axol: Restart Language Server`: until then, the old server goes on.
+
+On Windows, the server that is open keeps `cargo build` from replacing
+`axol.exe`. Close VS Code before building, or copy `axol.exe` to another folder,
+set `axol.path` to the copy, and copy it again after each build, with VS Code
+closed.
+
+## No errors show up
+
+- A message says that Axol was not found or has no language server: its button
+  opens `axol.path`. The colors work all the same.
+- See the `Axol` channel of the Output panel.
+- Files inside `.axol/` are libraries that were downloaded: they are not checked.
