@@ -56,3 +56,9 @@ type Point3 : Point {
 
 Point3(1, 2, 3);   // a Point3
 ```
+
+## Other special methods
+
+`__string(self)` gives the text `io:print` and `strings:from` write. The
+methods of `+`, `==` and the other operators are in
+[operators.md](operators.md).

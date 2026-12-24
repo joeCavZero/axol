@@ -18,6 +18,86 @@ pub fn fail(message: impl Into<String>) -> FireError {
     FireError::CannotCallValue(message.into())
 }
 
+/// How many calls from native code into Fire functions may be waiting at once
+/// (`v.filter(f)` whose `f` builds a `T(...)` whose `__new` prints a value
+/// with `__string`, and so on). Each level uses the native stack, which would
+/// otherwise overflow and abort the process. Fire's own limit does not see it.
+const MAX_NATIVE_CALLS: usize = 100;
+
+thread_local! {
+    static NATIVE_CALLS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Calls a Fire function from native code and runs it to its end. Every such
+/// call must be made here: past `MAX_NATIVE_CALLS` of them, of any kind, it is
+/// a `StackOverflow`, which a `try` catches.
+pub fn call_function(
+    ctx: &mut FireNativeFunctionCallContext,
+    unit: &FireUnit,
+    function: FireBindedCell,
+    args: Vec<FireBindedCell>,
+) -> Result<FireBindedCell, FireError> {
+    let calls = NATIVE_CALLS.get();
+
+    if calls >= MAX_NATIVE_CALLS {
+        return Err(FireError::StackOverflow);
+    }
+
+    let thread = ctx.thread();
+
+    NATIVE_CALLS.set(calls + 1);
+
+    let result = call_function_sync(ctx.env_mut(), thread, unit, function, args);
+
+    NATIVE_CALLS.set(calls);
+
+    result.map_err(trim_positions)
+}
+
+/// How many positions an error may carry when it leaves native code: more
+/// than `MAX_NATIVE_CALLS` calls that call themselves give (two for each).
+const MAX_POSITIONS: usize = 300;
+
+/// `error` without its outermost positions past `MAX_POSITIONS`. Fire adds up
+/// to 50 at each native call or `join` an error goes through, one inside the
+/// other: with thousands of them, only copying the error would overflow the
+/// native stack.
+pub fn trim_positions(mut error: FireError) -> FireError {
+    let mut positions = 0;
+    let mut inner = Some(&error);
+
+    while let Some(current) = inner {
+        inner = match current {
+            FireError::PositionedError { error, .. } => {
+                positions += 1;
+                Some(error)
+            }
+
+            // The first error is the cause; the others only add context.
+            FireError::Stack(errors) => errors.first(),
+            _ => None,
+        };
+    }
+
+    while positions > MAX_POSITIONS {
+        error = match error {
+            FireError::PositionedError { error, .. } => {
+                positions -= 1;
+                *error
+            }
+
+            FireError::Stack(errors) => match errors.into_iter().next() {
+                Some(error) => error,
+                None => return FireError::Stack(Vec::new()),
+            },
+
+            other => return other,
+        };
+    }
+
+    error
+}
+
 /// Registers each function as an immutable global of `module`.
 pub fn register_functions(
     fire: &mut FireEnv,

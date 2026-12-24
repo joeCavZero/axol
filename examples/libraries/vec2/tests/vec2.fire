@@ -14,6 +14,12 @@ func test_add() {
     if sum.y != 6 { throw("wrong y"); }
 }
 
+func test_plus() {
+    var sum = vec2:Vec2(1, 2) + vec2:Vec2(3, 4);
+
+    if format:pair(sum.x, sum.y) != "(4, 6)" { throw("wrong sum"); }
+}
+
 func test_length_squared() {
     if vec2:length_squared(vec2:Vec2(3, 4)) != 25 { throw("expected 25"); }
 }

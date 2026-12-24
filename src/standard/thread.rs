@@ -328,7 +328,7 @@ fn join(ctx: &mut FireNativeFunctionCallContext) -> Result<FireBindedCell, FireE
     match thread_ref(ctx, ptr) {
         Ok(thread) => match &thread.result {
             FireThreadResult::Returned(value) => return Ok(value.clone()),
-            FireThreadResult::Failed(e) => return Err((**e).clone()),
+            FireThreadResult::Failed(e) => return Err(trim_positions((**e).clone())),
             FireThreadResult::Pending if is_done(&thread.state) => return nil(),
             FireThreadResult::Pending => {}
         },
@@ -401,7 +401,7 @@ fn get(ctx: &mut FireNativeFunctionCallContext) -> Result<FireBindedCell, FireEr
         Ok(thread) => match &thread.result {
             FireThreadResult::Returned(value) => Ok(value.clone()),
             FireThreadResult::Pending => Ok(default),
-            FireThreadResult::Failed(e) => Err((**e).clone()),
+            FireThreadResult::Failed(e) => Err(trim_positions((**e).clone())),
         },
 
         Err(e) => Err(e),

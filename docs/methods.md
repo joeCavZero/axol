@@ -98,7 +98,8 @@ error, even for a `var`): see [projects.md](projects.md#visibility).
 | `is_frozen()`        | no          | `bool`                                                       |
 
 - `contains` and `index_of` compare numbers, strings, bools and `nil` by
-  value and anything else by reference. Values of different types are not
+  value and anything else by reference, even objects with an
+  [`__equal`](operators.md#equality). Values of different types are not
   equal, which is not an error: `[1].contains("1")` is `false`.
 - `sum`, `min` and `max` need numbers of one type. A total that does not fit
   the type is an error. `min` and `max` are NaN if any item is.
@@ -135,7 +136,7 @@ v.sort_by(func(a, b, desc) {                                 // f(a, b, extras..
   is not done yet.
 - At most 100 of these calls can be waiting for each other (a function that
   calls `v.filter(...)` inside another `filter`, and so on); beyond that it is
-  an error.
+  a `stack overflow` error: see [Recursion](std/README.md#recursion).
 
 ## `string`
 

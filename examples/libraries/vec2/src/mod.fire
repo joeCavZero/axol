@@ -9,11 +9,12 @@ type Vec2 {
     var y: int;
 
     func __new(x, y) { return Vec2:{x = x, y = y}; }
+    func __add(self, other) { return Vec2(self.x + other.x, self.y + other.y); }
     func __string(self) { return _format:pair(self.x, self.y); }
 }
 
 func add(a, b) {
-    return Vec2(a.x + b.x, a.y + b.y);
+    return a + b;
 }
 
 func length_squared(v) {

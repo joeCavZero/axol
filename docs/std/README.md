@@ -11,6 +11,8 @@ func main() {
 }
 ```
 
+Your own types can define [operators](../operators.md) (`a + b`).
+
 Vectors, strings, maps and other built-in values also have
 [methods](../methods.md), which need no import (`v.push(1)`, `s.split(",")`).
 
@@ -122,8 +124,17 @@ error: stack overflow: too many calls are waiting to return
       in f at prog.fire:1:20 (50 times)
 ```
 
-A thread can have 10 thousand calls waiting to return. One more is this error,
-which a `try` catches like any other.
+### Recursion
+
+A thread can have 10 thousand calls waiting to return. One more is the error
+above, which a `try` catches like any other.
+
+The limit is 100 for calls that go through Axol itself, all of them together:
+`__new` in `T(...)`, `__string` when a value is printed, `__equal` in `==` and
+`!=`, and the function given to a method such as `v.transform(f)`.
+
+Printing a value with more than 100 vectors, maps, objects or modules one
+inside the other writes `...` in place of what is deeper.
 
 A method of a handle names its type: `fs:File.read_line() called on a closed file`.
 

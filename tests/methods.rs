@@ -484,7 +484,7 @@ func main() {
         "func f(x) { return [x].all(f); }\nfunc main() { f(1); }\n",
     );
     assert!(
-        error.starts_with("error: all() is nested too deeply"),
+        error.starts_with("error: stack overflow: too many calls are waiting to return\n"),
         "{error}"
     );
 }

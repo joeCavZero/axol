@@ -1,23 +1,10 @@
 //! What the methods that take a function (`v.transform(f)`) share: calling it, and
 //! protecting the values they hold in the meantime.
 
-use std::cell::Cell;
-
 use fire::prelude::*;
 
 use super::argument_error;
 use crate::standard::utils::*;
-
-/// How many method calls may be waiting for their functions at once (a
-/// function that calls `v.filter(...)` inside another `filter`, and so on).
-/// Each level uses the native stack, which would otherwise overflow and
-/// abort the process; this gives an error instead. A debug build overflows
-/// an 8 MiB stack after some 150 levels.
-const MAX_DEPTH: usize = 100;
-
-thread_local! {
-    static DEPTH: Cell<usize> = const { Cell::new(0) };
-}
 
 /// The function a method got, with the extra arguments of the method call:
 /// they are passed on to every call, after the ones the method gives.
@@ -72,32 +59,9 @@ impl AxolCallback {
         ctx: &mut FireNativeFunctionCallContext,
         mut args: Vec<FireBindedCell>,
     ) -> Result<FireBindedCell, FireError> {
-        let depth = DEPTH.get();
-
-        if depth >= MAX_DEPTH {
-            return Err(fail(format!(
-                "{}() is nested too deeply: more than {MAX_DEPTH} methods are waiting for their functions",
-                self.name
-            )));
-        }
-
         args.extend(self.extras.iter().cloned());
 
-        let thread = ctx.thread();
-
-        DEPTH.set(depth + 1);
-
-        let result = call_function_sync(
-            ctx.env_mut(),
-            thread,
-            &self.unit,
-            self.function.clone(),
-            args,
-        );
-
-        DEPTH.set(depth);
-
-        result
+        call_function(ctx, &self.unit, self.function.clone(), args)
     }
 
     /// `call`, for a function that must return a bool.

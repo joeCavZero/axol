@@ -1,0 +1,58 @@
+import("io") as io;
+
+type Vec2 {
+    var x;
+    var y;
+
+    func __new(x, y) { return Vec2:{x = x, y = y}; }
+
+    // `a + b` runs a.__add(b).
+    func __add(self, other) { return Vec2(self.x + other.x, self.y + other.y); }
+
+    // The right side can be of any type: `v * 2`.
+    func __multiply(self, n) { return Vec2(self.x * n, self.y * n); }
+
+    func __negate(self) { return Vec2(-self.x, -self.y); }
+
+    // `a == b`, and the opposite for `a != b`.
+    func __equal(self, other) {
+        return other impls Vec2 && self.x == other.x && self.y == other.y;
+    }
+
+    func __string(self) {
+        return "(" .. (self.x as string) .. ", " .. (self.y as string) .. ")";
+    }
+}
+
+// Ordering: each operator has its own method.
+type Version {
+    var major;
+    var minor;
+
+    func __new(major, minor) { return Version:{major = major, minor = minor}; }
+
+    func __less(self, other) {
+        if self.major != other.major { return self.major < other.major; }
+        return self.minor < other.minor;
+    }
+}
+
+func main() {
+    var a = Vec2(1, 2);
+    var b = Vec2(3, 4);
+
+    io:println(a + b, a * 2, -a);
+
+    // `a += b` is `a = a + b`: a new object, and the old one is unchanged.
+    var c = a;
+    c += b;
+    io:println(c, a);
+
+    io:println(a == Vec2(1, 2), a != b, a == nil);
+
+    io:println(Version(1, 9) < Version(2, 0));
+
+    var versions = [Version(2, 0), Version(1, 9), Version(1, 2)];
+    versions.sort_by(func(a, b) { return a < b; });
+    io:println(versions.transform(func(v) { return v.minor; }));
+}

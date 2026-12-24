@@ -5,13 +5,36 @@
 //! vectors as `[1, "a"]`, maps as `{"a" = 1}` in insertion order, objects
 //! through their `__string` method when they have one and otherwise as
 //! `object {x = 1}` (fields sorted, methods hidden), modules as
-//! `module {...}`. A container that holds itself prints `<cycle>`.
+//! `module {...}`. A container that holds itself prints `<cycle>`, and one
+//! inside `MAX_LEVELS` others prints `...`.
+//!
+//! What is left to write is kept in a list and not on the native stack, so
+//! only the calls to `__string` use it, which `call_function` limits: a
+//! `__string` that prints deep values costs the same as any other.
 
-use std::collections::HashSet;
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 
 use fire::prelude::*;
 
 use crate::standard::utils::*;
+
+/// How many containers inside one another are printed.
+const MAX_LEVELS: usize = 100;
+
+/// Something left to write.
+enum Piece {
+    Text(Cow<'static, str>),
+
+    /// A value. `nested` is true inside a container, where strings are quoted.
+    Value {
+        cell: FireCell,
+        nested: bool,
+    },
+
+    /// The end of a container.
+    Close(FireHeapPtr, &'static str),
+}
 
 /// Every cell formatted at the top level, separated by spaces.
 pub fn format_cells(
@@ -19,14 +42,13 @@ pub fn format_cells(
     cells: &[FireCell],
 ) -> Result<String, FireError> {
     let mut out = String::new();
-    let mut visiting = HashSet::new();
 
     for (index, cell) in cells.iter().enumerate() {
         if index > 0 {
             out.push(' ');
         }
 
-        match format_cell(ctx, cell, false, &mut out, &mut visiting) {
+        match format_cell(ctx, cell, &mut out) {
             Ok(()) => {}
             Err(e) => return Err(e),
         }
@@ -35,43 +57,72 @@ pub fn format_cells(
     Ok(out)
 }
 
-/// Writes `cell` to `out`. `nested` is true inside a vector, map, object or
-/// module, where strings are quoted. `visiting` holds the containers being
-/// formatted, so a container that holds itself prints `<cycle>`.
+/// Writes `cell`, with everything inside it, to `out`.
 fn format_cell(
     ctx: &mut FireNativeFunctionCallContext,
     cell: &FireCell,
-    nested: bool,
     out: &mut String,
-    visiting: &mut HashSet<FireHeapPtr>,
 ) -> Result<(), FireError> {
-    match cell {
-        FireCell::Nil => out.push_str("nil"),
-        FireCell::Bool(v) => out.push_str(&v.to_string()),
-        FireCell::Int(v) => out.push_str(&v.to_string()),
-        FireCell::Uint(v) => out.push_str(&v.to_string()),
-        FireCell::Byte(v) => out.push_str(&v.to_string()),
-        FireCell::Float32(v) => out.push_str(&v.to_string()),
-        FireCell::Float64(v) => out.push_str(&v.to_string()),
+    // What is left, the next piece last.
+    let mut pending = vec![Piece::Value {
+        cell: cell.clone(),
+        nested: false,
+    }];
 
-        FireCell::Reference(ptr) => {
-            return format_value(ctx, *ptr, nested, out, visiting);
+    // The containers around the current piece.
+    let mut open = HashSet::new();
+
+    while let Some(piece) = pending.pop() {
+        match piece {
+            Piece::Text(text) => out.push_str(&text),
+
+            Piece::Close(ptr, end) => {
+                open.remove(&ptr);
+                out.push_str(end);
+            }
+
+            Piece::Value { cell, nested } => match cell {
+                FireCell::Nil => out.push_str("nil"),
+                FireCell::Bool(v) => out.push_str(&v.to_string()),
+                FireCell::Int(v) => out.push_str(&v.to_string()),
+                FireCell::Uint(v) => out.push_str(&v.to_string()),
+                FireCell::Byte(v) => out.push_str(&v.to_string()),
+                FireCell::Float32(v) => out.push_str(&v.to_string()),
+                FireCell::Float64(v) => out.push_str(&v.to_string()),
+
+                FireCell::Reference(ptr) => {
+                    match format_value(ctx, ptr, nested, out, &mut pending, &mut open) {
+                        Ok(()) => {}
+                        Err(e) => return Err(e),
+                    }
+                }
+            },
         }
     }
 
     Ok(())
 }
 
-/// Writes the heap value at `ptr` to `out` (see `format_cell`).
+/// Writes the heap value at `ptr` to `out`. Of a container, it only writes
+/// the start: the rest goes to `pending`.
 fn format_value(
     ctx: &mut FireNativeFunctionCallContext,
     ptr: FireHeapPtr,
     nested: bool,
     out: &mut String,
-    visiting: &mut HashSet<FireHeapPtr>,
+    pending: &mut Vec<Piece>,
+    open: &mut HashSet<FireHeapPtr>,
 ) -> Result<(), FireError> {
     let value = match ctx.get_value(ptr) {
-        Some(value) => value.clone(),
+        Some(FireValue::Cell(cell)) => {
+            pending.push(Piece::Value {
+                cell: cell.clone(),
+                nested,
+            });
+            return Ok(());
+        }
+
+        Some(FireValue::Box(value)) => value,
 
         None => {
             out.push_str("<missing heap value>");
@@ -81,161 +132,121 @@ fn format_value(
 
     let is_container = matches!(
         value,
-        FireValue::Box(FireBox::Vector(_))
-            | FireValue::Box(FireBox::Map(_))
-            | FireValue::Box(FireBox::Object(_))
-            | FireValue::Box(FireBox::Module(_))
+        FireBox::Vector(_) | FireBox::Map(_) | FireBox::Object(_) | FireBox::Module(_)
     );
 
-    if is_container {
-        if visiting.contains(&ptr) {
-            out.push_str("<cycle>");
+    if is_container && open.contains(&ptr) {
+        out.push_str("<cycle>");
+        return Ok(());
+    }
+
+    if is_container && open.len() >= MAX_LEVELS {
+        out.push_str("...");
+        return Ok(());
+    }
+
+    // The items of the container, each with the text before its value.
+    let (start, items, end) = match value {
+        FireBox::String(text) => {
+            if nested {
+                out.push_str(&format!("{text:?}"));
+            } else {
+                out.push_str(text);
+            }
+
             return Ok(());
         }
 
-        visiting.insert(ptr);
-    }
+        FireBox::Function(_) => {
+            out.push_str("<function>");
+            return Ok(());
+        }
 
-    let result = match value {
-        FireValue::Cell(cell) => format_cell(ctx, &cell, nested, out, visiting),
+        FireBox::Operation(_) => {
+            out.push_str("<operation>");
+            return Ok(());
+        }
 
-        FireValue::Box(FireBox::String(s)) => {
-            if nested {
-                out.push_str(&format!("{s:?}"));
-            } else {
-                out.push_str(&s);
+        FireBox::Thread(_) => {
+            out.push_str("<thread>");
+            return Ok(());
+        }
+
+        FireBox::Type(_) => {
+            out.push_str("<type>");
+            return Ok(());
+        }
+
+        // `[1, 2, "a"]`
+        FireBox::Vector(vector) => {
+            let items = vector
+                .values
+                .iter()
+                .map(|value| (None, value.value().clone()))
+                .collect();
+
+            ("[", items, "]")
+        }
+
+        // `{"a" = 1, 2 = [3]}`, in insertion order, like a map literal.
+        FireBox::Map(map) => {
+            let items = map
+                .entries()
+                .map(|(key, value)| (Some(key.describe()), value.value().clone()))
+                .collect();
+
+            ("{", items, "}")
+        }
+
+        FireBox::Module(module) => ("module {", named_fields(ctx, &module.members, false), "}"),
+
+        // The result of its `__string` method when it has one, otherwise
+        // `object {x = 1, y = 2}` without its methods.
+        FireBox::Object(object) => {
+            let object = object.clone();
+
+            match try_object_str(ctx, ptr, &object) {
+                Ok(Some(text)) => {
+                    out.push_str(&text);
+                    return Ok(());
+                }
+
+                Ok(None) => {}
+                Err(e) => return Err(e),
             }
 
-            Ok(())
-        }
-
-        FireValue::Box(FireBox::Vector(vector)) => {
-            format_vector(ctx, &vector.values, out, visiting)
-        }
-
-        FireValue::Box(FireBox::Map(map)) => format_map(ctx, &map, out, visiting),
-
-        FireValue::Box(FireBox::Object(object)) => format_object(ctx, ptr, &object, out, visiting),
-
-        FireValue::Box(FireBox::Module(module)) => {
-            out.push_str("module ");
-            format_named_fields(ctx, &module.members, false, out, visiting)
-        }
-
-        FireValue::Box(FireBox::Function(_)) => {
-            out.push_str("<function>");
-            Ok(())
-        }
-
-        FireValue::Box(FireBox::Operation(_)) => {
-            out.push_str("<operation>");
-            Ok(())
-        }
-
-        FireValue::Box(FireBox::Thread(_)) => {
-            out.push_str("<thread>");
-            Ok(())
-        }
-
-        FireValue::Box(FireBox::Type(_)) => {
-            out.push_str("<type>");
-            Ok(())
+            ("object {", named_fields(ctx, &object.fields, true), "}")
         }
     };
 
-    if is_container {
-        visiting.remove(&ptr);
-    }
+    out.push_str(start);
+    open.insert(ptr);
 
-    result
-}
+    // `pending` is read from its end.
+    pending.push(Piece::Close(ptr, end));
 
-/// `[1, 2, "a"]`
-fn format_vector(
-    ctx: &mut FireNativeFunctionCallContext,
-    values: &[FireBindedCell],
-    out: &mut String,
-    visiting: &mut HashSet<FireHeapPtr>,
-) -> Result<(), FireError> {
-    out.push('[');
+    for (index, (name, cell)) in items.into_iter().enumerate().rev() {
+        pending.push(Piece::Value { cell, nested: true });
 
-    for (index, value) in values.iter().enumerate() {
+        if let Some(name) = name {
+            pending.push(Piece::Text(format!("{name} = ").into()));
+        }
+
         if index > 0 {
-            out.push_str(", ");
-        }
-
-        match format_cell(ctx, value.value(), true, out, visiting) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
+            pending.push(Piece::Text(", ".into()));
         }
     }
-
-    out.push(']');
 
     Ok(())
 }
 
-/// `{"a" = 1, 2 = [3]}`, in insertion order, like a map literal.
-fn format_map(
-    ctx: &mut FireNativeFunctionCallContext,
-    map: &FireMap,
-    out: &mut String,
-    visiting: &mut HashSet<FireHeapPtr>,
-) -> Result<(), FireError> {
-    out.push('{');
-
-    for (index, (key, value)) in map.entries().enumerate() {
-        if index > 0 {
-            out.push_str(", ");
-        }
-
-        out.push_str(&key.describe());
-        out.push_str(" = ");
-
-        match format_cell(ctx, value.value(), true, out, visiting) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
-    }
-
-    out.push('}');
-
-    Ok(())
-}
-
-/// The result of the object's `__string` method when it has one, otherwise
-/// `object {x = 1, y = 2}` without its methods.
-fn format_object(
-    ctx: &mut FireNativeFunctionCallContext,
-    object_ptr: FireHeapPtr,
-    object: &FireObject,
-    out: &mut String,
-    visiting: &mut HashSet<FireHeapPtr>,
-) -> Result<(), FireError> {
-    match try_object_str(ctx, object_ptr, object) {
-        Ok(Some(text)) => {
-            out.push_str(&text);
-            return Ok(());
-        }
-
-        Ok(None) => {}
-
-        Err(e) => return Err(e),
-    }
-
-    out.push_str("object ");
-    format_named_fields(ctx, &object.fields, true, out, visiting)
-}
-
-/// `{a = 1, b = 2}` sorted by name. With `skip_callables`, fields holding a
+/// The fields sorted by name. With `skip_callables`, the ones holding a
 /// function or an operation are left out.
-fn format_named_fields(
-    ctx: &mut FireNativeFunctionCallContext,
-    fields: &std::collections::HashMap<FireNamePoolPtr, FireBindedCell>,
+fn named_fields(
+    ctx: &FireNativeFunctionCallContext,
+    fields: &HashMap<FireNamePoolPtr, FireBindedCell>,
     skip_callables: bool,
-    out: &mut String,
-    visiting: &mut HashSet<FireHeapPtr>,
-) -> Result<(), FireError> {
+) -> Vec<(Option<String>, FireCell)> {
     let mut named = Vec::new();
 
     for (name, value) in fields.iter() {
@@ -248,30 +259,12 @@ fn format_named_fields(
             None => format!("#{}", name.0),
         };
 
-        named.push((name, value.value().clone()));
+        named.push((Some(name), value.value().clone()));
     }
 
     named.sort_by(|(left, _), (right, _)| left.cmp(right));
 
-    out.push('{');
-
-    for (index, (name, value)) in named.iter().enumerate() {
-        if index > 0 {
-            out.push_str(", ");
-        }
-
-        out.push_str(name);
-        out.push_str(" = ");
-
-        match format_cell(ctx, value, true, out, visiting) {
-            Ok(()) => {}
-            Err(e) => return Err(e),
-        }
-    }
-
-    out.push('}');
-
-    Ok(())
+    named
 }
 
 fn is_callable(ctx: &FireNativeFunctionCallContext, cell: &FireCell) -> bool {
@@ -316,11 +309,9 @@ fn try_object_str(
 
     let self_cell = FireBinded::Mutable(FireCell::Reference(object_ptr));
 
-    let thread = ctx.thread();
     let unit = ctx.unit().clone();
 
-    let result = match call_function_sync(ctx.env_mut(), thread, &unit, str_method, vec![self_cell])
-    {
+    let result = match call_function(ctx, &unit, str_method, vec![self_cell]) {
         Ok(result) => result,
         Err(e) => return Err(e),
     };
