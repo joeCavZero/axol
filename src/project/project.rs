@@ -316,20 +316,25 @@ pub fn load_project(root: &Path) -> Result<AxolProject, String> {
 /// The project containing `start`: the first folder from `start` upwards
 /// that holds an `axol.toml`.
 pub fn find_project(start: &Path) -> Result<AxolProject, String> {
-    let mut current = Some(start);
+    match search_project(start) {
+        Ok(Some(project)) => Ok(project),
 
-    while let Some(dir) = current {
-        if dir.join(MANIFEST).is_file() {
-            return load_project(dir);
-        }
+        Ok(None) => Err(format!(
+            "no {MANIFEST} found in '{}' or any folder above it: create a project with 'axol new <name>' or run a file with 'axol run <file.fire>'",
+            start.to_string_lossy()
+        )),
 
-        current = dir.parent();
+        Err(problem) => Err(problem),
     }
+}
 
-    Err(format!(
-        "no {MANIFEST} found in '{}' or any folder above it: create a project with 'axol new <name>' or run a file with 'axol run <file.fire>'",
-        start.to_string_lossy()
-    ))
+/// `find_project` for when a project is optional: `None` if there is no
+/// `axol.toml`, and an error only if there is one and it is invalid.
+pub fn search_project(start: &Path) -> Result<Option<AxolProject>, String> {
+    match start.ancestors().find(|dir| dir.join(MANIFEST).is_file()) {
+        Some(dir) => load_project(dir).map(Some),
+        None => Ok(None),
+    }
 }
 
 /// Creates the project `name` in `parent`: `name/axol.toml` and

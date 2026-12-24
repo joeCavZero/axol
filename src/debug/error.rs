@@ -169,21 +169,7 @@ pub fn format_fire_errors_with_env(
     sources: &FireErrorSources,
     env: &FireEnv,
 ) -> String {
-    let mut reports = Vec::new();
-
-    for error in errors {
-        collect(error, &mut Vec::new(), env, &mut reports);
-    }
-
-    let mut unique: Vec<Report> = Vec::new();
-
-    for report in reports {
-        if !unique.iter().any(|seen| seen.same_as(&report)) {
-            unique.push(report);
-        }
-    }
-
-    let mut blocks: Vec<String> = unique
+    let mut blocks: Vec<String> = reports(errors, env)
         .iter()
         .map(|report| render(report, sources))
         .collect();
@@ -193,6 +179,45 @@ pub fn format_fire_errors_with_env(
     }
 
     blocks.join("\n\n")
+}
+
+/// An error as plain data, for whoever shows it in another way.
+#[derive(Debug, Clone)]
+pub struct AxolProblem {
+    pub message: String,
+    pub detail: Option<String>,
+    pub position: Option<FirePosition>,
+}
+
+/// The errors `format_fire_errors_with_env` renders, in the same order.
+pub fn problems(errors: &[FireError], env: &FireEnv) -> Vec<AxolProblem> {
+    reports(errors, env)
+        .into_iter()
+        .map(|report| AxolProblem {
+            message: report.message,
+            detail: report.detail,
+            position: report.position,
+        })
+        .collect()
+}
+
+/// The independent errors in `errors`, each one once.
+fn reports(errors: &[FireError], env: &FireEnv) -> Vec<Report> {
+    let mut found = Vec::new();
+
+    for error in errors {
+        collect(error, &mut Vec::new(), env, &mut found);
+    }
+
+    let mut unique: Vec<Report> = Vec::new();
+
+    for report in found {
+        if !unique.iter().any(|seen| seen.same_as(&report)) {
+            unique.push(report);
+        }
+    }
+
+    unique
 }
 
 /// A position around an error.

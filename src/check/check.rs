@@ -72,7 +72,7 @@ pub fn check(target: &AxolTarget) -> Result<usize, String> {
     }
 }
 
-/// Adds the errors of one file to `errors`.
+/// Adds the errors of one file, as it is on disk, to `errors`.
 fn check_file(
     fire: &mut FireEnv,
     imports: &Rc<AxolImports>,
@@ -92,8 +92,25 @@ fn check_file(
         }
     };
 
+    errors.extend(check_source(fire, imports, &importer, is_entry, source));
+}
+
+/// The errors of the file `importer` if its text were `source`, whatever is
+/// on disk. Only an entry file (`is_entry`) needs a `func main`.
+pub fn check_source(
+    fire: &mut FireEnv,
+    imports: &Rc<AxolImports>,
+    importer: &AxolImporter,
+    is_entry: bool,
+    source: String,
+) -> Vec<FireError> {
+    let id = imports.error_sources.get_or_insert_path(&importer.file);
+    let mut errors = Vec::new();
+
     match load_file(fire, imports, importer.clone(), &source) {
         Ok(unit) if is_entry && !declares_main(fire, &unit) => {
+            let shown = imports.error_sources.display_path(id);
+
             errors.push(fail(format!("'{shown}' must declare func main")));
         }
 
@@ -104,14 +121,16 @@ fn check_file(
     // A lexical error was already found by `load_file`.
     let tokens = match lex_source(source, id) {
         Ok(tokens) => tokens,
-        Err(_) => return,
+        Err(_) => return errors,
     };
 
     for (path, position) in literal_imports(&tokens) {
-        if let Err(e) = find_import(path, &importer, imports) {
+        if let Err(e) = find_import(path, importer, imports) {
             errors.push(FireError::new_positioned_error(e, position.clone()));
         }
     }
+
+    errors
 }
 
 /// The paths of the `import("...")` calls, and where each call is. An import

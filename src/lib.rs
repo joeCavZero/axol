@@ -10,6 +10,7 @@ pub mod cli;
 pub mod debug;
 pub mod execute;
 pub mod libraries;
+pub mod lsp;
 pub mod project;
 pub mod standard;
 pub mod testing;

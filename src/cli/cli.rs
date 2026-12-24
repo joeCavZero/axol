@@ -5,6 +5,7 @@ use crate::check::check;
 use crate::debug::error::{format_message, format_warning, stderr_wants_color, stdout_wants_color};
 use crate::execute::*;
 use crate::libraries::{self, AxolAddRequest, AxolReport};
+use crate::lsp;
 use crate::project::{
     AxolProject, create_library, create_project, find_project, is_dependency_name,
 };
@@ -50,6 +51,9 @@ pub enum AxolCLI {
     Remove {
         name: String,
     },
+    /// `axol lsp` is the language server that editors start: it speaks LSP
+    /// on stdin and stdout.
+    Lsp,
     Version,
     Help,
 }
@@ -78,6 +82,12 @@ impl AxolCLI {
             Some("libs") if args.len() == 0 => AxolCLI::Libs,
 
             Some("remove") => parse_remove(args),
+
+            // Some editors' clients add `--stdio`.
+            Some("lsp") => match (args.next().as_deref(), args.next()) {
+                (None | Some("--stdio"), None) => AxolCLI::Lsp,
+                _ => AxolCLI::Help,
+            },
 
             Some("version") | Some("-v") | Some("--version") => AxolCLI::Version,
 
@@ -250,6 +260,8 @@ impl AxolCLI {
             Self::Remove { name } => {
                 run_command(|cwd| libraries::remove(cwd, name).map(only_message))
             }
+
+            Self::Lsp => lsp::serve(),
 
             Self::Version => {
                 print_version();
@@ -499,6 +511,9 @@ COMMANDS:
                                   its newest commit (only <name> and what it
                                   uses, if given), and tell about new versions
     libs                          Show the libraries as a tree
+    lsp                           Start the language server, which editors
+                                  use to show the errors of 'axol check' as
+                                  you type (LSP on stdin and stdout)
     version                       Show Axol version
     help                          Show this help
 "
@@ -542,6 +557,14 @@ mod tests {
         );
         assert_eq!(parse(&["check", "a.fire", "b.fire"]), AxolCLI::Help);
         assert_eq!(parse(&["check", "--all"]), AxolCLI::Help);
+    }
+
+    #[test]
+    fn parses_lsp() {
+        assert_eq!(parse(&["lsp"]), AxolCLI::Lsp);
+        assert_eq!(parse(&["lsp", "--stdio"]), AxolCLI::Lsp);
+        assert_eq!(parse(&["lsp", "a.fire"]), AxolCLI::Help);
+        assert_eq!(parse(&["lsp", "--stdio", "x"]), AxolCLI::Help);
     }
 
     #[test]

@@ -63,6 +63,8 @@ when the code runs, so `axol check` does not see them:
 An import right after `try`, as in `try import("@extra") else nil`, is not
 checked either: the program is ready for it to fail.
 
+Editors can show the same errors as you type: see [editor.md](editor.md).
+
 ## Tests
 
 `axol test` runs the tests in `tests/`, next to `axol.toml`: see
