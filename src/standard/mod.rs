@@ -15,5 +15,6 @@ pub mod random;
 pub mod standard;
 pub mod strings;
 pub mod thread;
+pub mod throw;
 pub mod time;
 pub mod utils;

@@ -65,6 +65,37 @@ Where failing is common, a predicate lets you check first (`fs:exists`,
 `net:is_ip`, ...). An error can also be caught at the call with Fire's `try`:
 `try fs:read("a.txt") else ""`.
 
+### Failing with `throw`
+
+Your own functions fail with `throw(value)`, a global that needs no import.
+The value is a string or a number, and it is the whole message of the error:
+
+```fire
+func check_age(age) {
+    if age < 0 { throw("negative age"); }
+    return age;
+}
+
+func main() {
+    try check_age(-1);              // nil
+    try check_age(-1) else 0;       // 0
+    check_age(-1);                  // ends the program with code 1
+}
+```
+
+```text
+error: negative age
+ --> prog.fire:2:18
+```
+
+It is an error like any other: it goes up through every call, including
+constructors, methods such as `v.transform(f)` and imported modules, until a
+`try` catches it. In a thread, it comes out of `t.get()`. `try ... else` does
+not give the value that was thrown.
+
+Anything else, `nil` included, is an error of `throw` itself:
+`throw() expected a string or a number as argument 1, got nil`.
+
 ### Error messages
 
 An error names the call that failed, says what failed and, when the system

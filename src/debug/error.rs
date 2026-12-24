@@ -479,14 +479,6 @@ fn error_detail(error: &FireError) -> Option<String> {
             Some(format!("expected {expected}, found {found}"))
         }
 
-        FireError::UserError(values) if !values.is_empty() => Some(
-            values
-                .iter()
-                .map(|value| format!("{value:?}"))
-                .collect::<Vec<_>>()
-                .join(", "),
-        ),
-
         FireError::Raised(error) => error_detail(error),
 
         _ => None,
@@ -603,10 +595,24 @@ fn error_message(error: &FireError, env: &FireEnv) -> String {
         FireError::ContinueOutsideLoop => "continue outside loop".to_string(),
         FireError::RaiseOutsideTry => "raise outside try".to_string(),
         FireError::Raised(error) => format!("raised {}", error_message(error, env)),
-        FireError::UserError(values) => match values.len() {
-            0 => "user error".to_string(),
-            _ => "user error with values".to_string(),
-        },
+        FireError::UserError(values) if values.is_empty() => "user error".to_string(),
+        FireError::UserError(values) => {
+            values.iter().map(thrown_text).collect::<Vec<_>>().join(" ")
+        }
+    }
+}
+
+/// A value given to `throw`, as `io:print` writes it.
+fn thrown_text(value: &FireValue) -> String {
+    match value {
+        FireValue::Box(FireBox::String(text)) => text.clone(),
+        FireValue::Cell(FireCell::Int(v)) => v.to_string(),
+        FireValue::Cell(FireCell::Uint(v)) => v.to_string(),
+        FireValue::Cell(FireCell::Byte(v)) => v.to_string(),
+        FireValue::Cell(FireCell::Float32(v)) => v.to_string(),
+        FireValue::Cell(FireCell::Float64(v)) => v.to_string(),
+        // `throw` takes nothing else.
+        other => format!("{other:?}"),
     }
 }
 

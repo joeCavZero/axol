@@ -11,7 +11,7 @@ pub type AxolStandardRegistry = HashMap<String, FireUnit>;
 type AxolModuleSetup = fn(&mut FireEnv) -> Result<FireUnit, FireError>;
 
 /// Builds the std modules and registers the ecosystem's native globals (the
-/// `is` and `impls` operations) and hooks (constructors, see `customs`) in
+/// `is` and `impls` operations, `throw`) and hooks (constructors, see `customs`) in
 /// `unit`, the base unit every loaded file starts from (`import::prelude_for`
 /// adds each file's own `import` to it).
 pub fn setup(
@@ -68,6 +68,14 @@ pub fn setup(
     }
 
     match unit.register_immutable_native_operation(fire, "impls", operations::implements) {
+        Ok(()) => {}
+
+        Err(e) => {
+            return Err(e);
+        }
+    }
+
+    match unit.register_immutable_native_function(fire, "throw", throw::throw) {
         Ok(()) => {}
 
         Err(e) => {

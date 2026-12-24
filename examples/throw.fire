@@ -1,0 +1,42 @@
+import("io") as io;
+
+// throw(value) makes the call fail with an error of your own. The value is a
+// string or a number, and it is the whole message of the error.
+func check_age(age) {
+    if age < 0 { throw("negative age"); }
+    return age;
+}
+
+// The error goes up through every call until a `try` catches it.
+func describe(age) {
+    return "age " .. (check_age(age) as string);
+}
+
+type Account {
+    var balance: int;
+
+    // A constructor can refuse its arguments.
+    func __new(balance) {
+        if balance < 0 { throw("an account can't start in debt"); }
+        return Account:{balance = balance};
+    }
+}
+
+func main() {
+    io:println(check_age(30));
+
+    // Without `else`, a caught error gives nil.
+    io:println(try check_age(-1));
+    io:println(try check_age(-1) else 0);
+    io:println(describe(30));
+    io:println(try describe(-1) else "unknown age");
+
+    var account = try Account(-10) else Account(0);
+    io:println("balance:", account.balance);
+
+    // Numbers work too, for example as codes.
+    io:println(try throw(404) else "not found");
+
+    // Uncaught, it would end the program with code 1:
+    //     error: negative age
+}
