@@ -1,4 +1,5 @@
-//! Libraries from git repositories: `axol install`, `add` and `remove`.
+//! Libraries from git repositories: `axol install`, `add`, `remove`, `update`
+//! and `libs`.
 //!
 //! Nothing uses the network: the repositories are in temporary folders, and
 //! `GIT_CONFIG_*` variables make `git` look for `https://github.com/` there.
@@ -120,6 +121,15 @@ impl World {
         assert_clean_success(&output);
 
         stdout(&output)
+    }
+
+    /// Runs a command that works but warns; returns stdout and stderr.
+    fn warned(&self, args: &[&str]) -> (String, String) {
+        let output = self.axol(args);
+
+        assert!(output.status.success(), "{}", stderr(&output));
+
+        (stdout(&output), stderr(&output))
     }
 
     fn err(&self, args: &[&str]) -> String {
@@ -362,8 +372,11 @@ fn dependencies_of_dependencies_and_two_versions_at_once() {
         "import(\"io\") as io;\nimport(\"@lib\") as lib;\nimport(\"@util\") as util;\nfunc main() { io:println(lib:get(), util:get()); }\n",
     );
 
-    world.ok(&["install"]);
+    let warning = "warning: github:ana/base is used in 2 versions: v2 (by lib), v1 (by util). Their types are different types and their globals are not shared.\n";
 
+    assert_eq!(world.warned(&["install"]).1, warning);
+    // Again with nothing to install, but never on run.
+    assert_eq!(world.warned(&["install"]).1, warning);
     assert_eq!(world.ok(&["run"]), "base 2 base 1\n");
     assert_eq!(
         world.read("app/axol.lock"),
@@ -447,7 +460,7 @@ fn add_chooses_the_highest_version() {
     );
 
     // What was asked for.
-    world.ok(&[
+    let (_, warning) = world.warned(&[
         "add",
         "--git",
         "github:ana/lib",
@@ -456,6 +469,10 @@ fn add_chooses_the_highest_version() {
         "--as",
         "old",
     ]);
+    assert_eq!(
+        warning,
+        "warning: github:ana/lib is used in 2 versions: v1.10.0 (by app), v1.9.0 (by app). Their types are different types and their globals are not shared.\n"
+    );
     assert!(
         world
             .read("app/axol.toml")
@@ -838,4 +855,351 @@ fn installs_at_the_same_time_agree() {
     assert_eq!(world.ok(&["run"]), "x\n");
     assert_eq!(world.installed().len(), 1);
     world.assert_nothing_in_tmp();
+}
+
+// ---------------------------------------------------------------- update
+
+fn short(commit: &str) -> &str {
+    &commit[..12]
+}
+
+/// Commits a library that uses `dependencies`.
+fn library_using(world: &World, repo: &str, dependencies: &str) -> String {
+    world.commit(
+        repo,
+        &[
+            ("axol.toml", &manifest("x", dependencies)),
+            ("src/mod.fire", "func get() { return \"using\"; }\n"),
+        ],
+    )
+}
+
+#[test]
+fn update_moves_branches() {
+    let world = World::new(
+        "update-branch",
+        "lib = { git = \"github:ana/lib\", branch = \"main\" }\nother = { git = \"github:ana/other\", branch = \"main\" }\nuser = { path = \"../user\" }",
+    );
+    world.write(
+        "user/axol.toml",
+        &manifest(
+            "user",
+            "deep = { git = \"github:ana/deep\", branch = \"main\" }",
+        ),
+    );
+    world.write("user/src/mod.fire", "");
+
+    let old = ["lib", "other", "deep"].map(|repo| world.library(&format!("ana/{repo}"), "old"));
+    world.ok(&["install"]);
+
+    assert_eq!(world.ok(&["update"]), "Nothing to update\n");
+
+    let new = ["lib", "other", "deep"].map(|repo| world.library(&format!("ana/{repo}"), "new"));
+    let toml = world.read("app/axol.toml");
+
+    // Only the named one.
+    let out = world.ok(&["update", "lib"]);
+    assert!(
+        out.contains(&format!("lib: {} -> {}\n", short(&old[0]), short(&new[0]))),
+        "{out}"
+    );
+    assert_eq!(
+        world.installed(),
+        [
+            folder("ana/deep", &old[2]),
+            folder("ana/lib", &new[0]),
+            folder("ana/other", &old[1]),
+        ]
+    );
+    assert_eq!(world.ok(&["run"]), "new\n");
+
+    // The dependencies of the named one.
+    let out = world.ok(&["update", "user"]);
+    assert!(
+        out.contains(&format!("deep: {} -> {}", short(&old[2]), short(&new[2]))),
+        "{out}"
+    );
+    assert!(!out.contains("other"), "{out}");
+
+    // All.
+    let out = world.ok(&["update"]);
+    assert!(
+        out.contains(&format!("other: {} -> {}", short(&old[1]), short(&new[1]))),
+        "{out}"
+    );
+    assert_eq!(
+        world.installed(),
+        [
+            folder("ana/deep", &new[2]),
+            folder("ana/lib", &new[0]),
+            folder("ana/other", &new[1]),
+        ]
+    );
+    assert_eq!(world.read("app/axol.toml"), toml);
+    world.assert_nothing_in_tmp();
+
+    let error = world.err(&["update", "nope"]);
+    assert!(
+        error.contains("library 'nope' is not in the [dependencies]"),
+        "{error}"
+    );
+}
+
+/// The new commit of a library may need others.
+#[test]
+fn update_follows_the_new_dependencies() {
+    let world = World::new(
+        "update-graph",
+        "lib = { git = \"github:ana/lib\", branch = \"main\" }",
+    );
+    world.library("ana/a", "a");
+    let b = world.library("ana/b", "b");
+
+    library_using(
+        &world,
+        "ana/lib",
+        "a = { git = \"github:ana/a\", branch = \"main\" }",
+    );
+    world.ok(&["install"]);
+
+    let lib = library_using(
+        &world,
+        "ana/lib",
+        "b = { git = \"github:ana/b\", branch = \"main\" }",
+    );
+    world.ok(&["update"]);
+
+    assert_eq!(
+        world.installed(),
+        [folder("ana/b", &b), folder("ana/lib", &lib)]
+    );
+    assert!(!world.read("app/axol.lock").contains("ana/a"));
+}
+
+#[test]
+fn update_keeps_versions_and_commits() {
+    let world = World::new("update-fixed", "");
+    let first = world.library("ana/lib", "first");
+    world.git("ana/lib", &["tag", "v1.9.0"]);
+    world.git("ana/lib", &["tag", "-a", "moved", "-m", "x"]);
+    library_using(
+        &world,
+        "ana/user",
+        "lib = { git = \"github:ana/lib\", version = \"v1.9.0\" }",
+    );
+
+    world.write(
+        "app/axol.toml",
+        &manifest(
+            "app",
+            &format!(
+                "lib = {{ git = \"github:ana/lib\", version = \"v1.9.0\" }}\nmoved = {{ git = \"github:ana/lib\", version = \"moved\" }}\nfixed = {{ git = \"github:ana/lib\", commit = \"{first}\" }}"
+            ),
+        ),
+    );
+    world.ok(&["install"]);
+    let before = world.state();
+
+    assert_eq!(world.ok(&["update"]), "Nothing to update\n");
+
+    let second = world.library("ana/lib", "second");
+    world.git("ana/lib", &["tag", "v1.10.0"]);
+    world.git("ana/lib", &["tag", "-a", "--force", "moved", "-m", "y"]);
+
+    let (out, warnings) = world.warned(&["update"]);
+
+    assert_eq!(
+        out,
+        "lib: v1.9.0 (v1.10.0 is available: change version in axol.toml)\n"
+    );
+    assert_eq!(
+        warnings,
+        format!(
+            "warning: moved: the tag moved now points to {}, another commit: keeping {}, from axol.lock\n",
+            short(&second),
+            short(&first)
+        )
+    );
+    assert_eq!(world.state(), before);
+
+    // A fixed commit does not even need the repository.
+    world.delete_remote();
+    assert_eq!(world.ok(&["update", "fixed"]), "Nothing to update\n");
+    assert_eq!(world.state(), before);
+}
+
+#[test]
+fn update_tells_who_asks_for_an_old_version() {
+    let world = World::new(
+        "update-transitive",
+        "user = { git = \"github:ana/user\", branch = \"main\" }",
+    );
+    world.library("ana/lib", "x");
+    world.git("ana/lib", &["tag", "v1.0.0"]);
+    world.git("ana/lib", &["tag", "v2.0.0"]);
+    library_using(
+        &world,
+        "ana/user",
+        "lib = { git = \"github:ana/lib\", version = \"v1.0.0\" }",
+    );
+    world.write("app/src/main.fire", "func main() {}\n");
+    world.ok(&["install"]);
+
+    assert_eq!(
+        world.ok(&["update"]),
+        "lib: v1.0.0 (v2.0.0 is available, but user asks for v1.0.0)\n"
+    );
+}
+
+#[test]
+fn a_failed_update_changes_nothing() {
+    let world = World::new(
+        "update-fails",
+        "a = { git = \"github:ana/a\", branch = \"main\" }\nb = { git = \"github:ana/b\", branch = \"main\" }",
+    );
+    world.library("ana/a", "old");
+    world.library("ana/b", "old");
+    world.ok(&["install"]);
+    let before = world.state();
+
+    // The first one is fine; the second is now unusable, then its branch is
+    // gone, then its repository.
+    world.library("ana/a", "new");
+    world.commit("ana/b", &[("axol.toml", "name = 1\n")]);
+
+    let error = world.err(&["update"]);
+    assert!(
+        error.contains("failed to install library 'b' (github:ana/b branch=main)"),
+        "{error}"
+    );
+    assert_eq!(world.state(), before);
+
+    world.git("ana/b", &["branch", "--move", "other"]);
+    let error = world.err(&["update"]);
+    assert!(
+        error.contains("the repository has no branch 'main'"),
+        "{error}"
+    );
+    assert_eq!(world.state(), before);
+
+    fs::remove_dir_all(world.dir.join("remote/ana/b")).unwrap();
+    let error = world.err(&["update"]);
+    assert!(error.contains("failed to update library 'b'"), "{error}");
+    assert_eq!(world.state(), before);
+    world.assert_nothing_in_tmp();
+}
+
+// ---------------------------------------------------------------- versions
+
+#[test]
+fn different_versions_are_warned_about_once() {
+    let world = World::new(
+        "versions-warning",
+        "lib = { git = \"github:Ana/Lib\", version = \"v1\" }\nsame = { git = \"github:ana/lib\", version = \"also-v1\" }\na = { path = \"../a\" }\nb = { path = \"../b\" }",
+    );
+    world.library("ana/lib", "1");
+    world.git("ana/lib", &["tag", "v1"]);
+    world.git("ana/lib", &["tag", "also-v1"]);
+    std::os::unix::fs::symlink("ana", world.dir.join("remote/Ana")).unwrap();
+    std::os::unix::fs::symlink("lib", world.dir.join("remote/ana/Lib")).unwrap();
+
+    let use_lib = |name: &str, field: &str| {
+        world.write(
+            &format!("{name}/axol.toml"),
+            &manifest(
+                name,
+                &format!("lib = {{ git = \"github:ana/lib\", {field} }}"),
+            ),
+        );
+    };
+
+    // Two tags, one commit.
+    use_lib("a", "version = \"v1\"");
+    use_lib("b", "branch = \"main\"");
+    world.ok(&["install"]);
+
+    world.library("ana/lib", "2");
+
+    let expected = "warning: github:ana/lib is used in 2 versions: v1 (by app, a), main (by b). Their types are different types and their globals are not shared.\n";
+    assert_eq!(world.warned(&["update"]).1, expected);
+    assert_eq!(world.warned(&["install"]).1, expected);
+
+    world.ok(&["run"]);
+    world.ok(&["libs"]);
+}
+
+// ---------------------------------------------------------------- libs
+
+#[test]
+fn libs_shows_the_tree() {
+    let world = World::new("libs-tree", "");
+    let base_1 = world.library("ana/base", "1");
+    world.git("ana/base", &["tag", "v1"]);
+    let base_2 = world.library("ana/base", "2");
+    let lib = library_using(
+        &world,
+        "ana/lib",
+        "base = { git = \"github:Ana/Base\", branch = \"main\" }",
+    );
+    std::os::unix::fs::symlink("ana", world.dir.join("remote/Ana")).unwrap();
+    std::os::unix::fs::symlink("base", world.dir.join("remote/ana/Base")).unwrap();
+
+    assert_eq!(world.ok(&["libs"]), "app 0.1.0\n");
+
+    let dependencies = format!(
+        "base = {{ git = \"github:ana/base\", version = \"v1\" }}\nlib = {{ git = \"https://github.com/ana/lib\", branch = \"main\" }}\nfixed = {{ git = \"github:ana/base\", commit = \"{base_1}\" }}\nutil = {{ path = \"../util\" }}"
+    );
+    world.write("app/axol.toml", &manifest("app", &dependencies));
+    world.write("util/axol.toml", &manifest("util", ""));
+
+    // Before installing: nothing is written either.
+    assert_eq!(
+        world.ok(&["libs"]),
+        "app 0.1.0\n\
+         ├── base v1 (not installed) github:ana/base\n\
+         ├── lib main (not installed) https://github.com/ana/lib\n\
+         ├── fixed commit (not installed) github:ana/base\n\
+         └── util path ../util\n"
+    );
+    assert!(!world.app().join(".axol").exists());
+    assert!(!world.app().join("axol.lock").exists());
+
+    world.warned(&["install"]);
+    world.delete_remote();
+    fs::remove_dir_all(world.dir.join("util")).unwrap();
+
+    assert_eq!(
+        world.ok(&["libs"]),
+        format!(
+            "app 0.1.0\n\
+             ├── base v1 ({base_1}) github:ana/base\n\
+             ├── lib main ({lib}) https://github.com/ana/lib\n\
+             │   └── base main ({base_2}) github:Ana/Base\n\
+             ├── fixed commit ({base_1}) github:ana/base\n\
+             └── util path ../util (not found)\n",
+            base_1 = short(&base_1),
+            base_2 = short(&base_2),
+            lib = short(&lib),
+        )
+    );
+}
+
+#[test]
+fn libs_stops_at_a_cycle() {
+    let world = World::new("libs-cycle", "a = { path = \"../a\" }");
+    world.write("a/axol.toml", &manifest("a", "b = { path = \"../b\" }"));
+    world.write(
+        "b/axol.toml",
+        &manifest("b", "a = { path = \"../a\" }\nend = { path = \"../end\" }"),
+    );
+    world.write("end/axol.toml", &manifest("end", ""));
+
+    assert_eq!(
+        world.ok(&["libs"]),
+        "app 0.1.0\n\
+         └── a path ../a\n    \
+             └── b path ../b\n        \
+                 ├── a path ../a (cycle)\n        \
+                 └── end path ../end\n"
+    );
 }

@@ -134,6 +134,11 @@ pub fn format_message(message: &str) -> String {
     header(message)
 }
 
+/// Something the user should know that did not stop the command.
+pub fn format_warning(message: &str) -> String {
+    format!("{} {message}", "warning:".yellow().bold())
+}
+
 /// Renders a Fire error: each independent error in turn, separated by a
 /// blank line, then `N errors` when there are several.
 pub fn format_fire_error_with_env(

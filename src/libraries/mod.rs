@@ -1,9 +1,9 @@
-//! Libraries that come from git repositories: `axol install`, `axol add` and
-//! `axol remove` download them to `.axol/`, next to the `axol.toml` of the
-//! main project, and pin their commits in `axol.lock`.
+//! Libraries that come from git repositories: `axol install`, `axol add`,
+//! `axol update` and `axol remove` keep them in `.axol/`, next to the
+//! `axol.toml` of the main project, and pin their commits in `axol.lock`.
 //!
 //! Only these commands use the network or write there. `axol run` just reads
-//! what they left, through [`AxolLibraries`].
+//! what they left, through [`AxolLibraries`], and so does `axol libs`.
 
 pub mod commands;
 pub mod edit;
@@ -12,11 +12,14 @@ pub mod install;
 pub mod lock;
 pub mod origin;
 pub mod store;
+pub mod tree;
+pub mod update;
 
 pub use commands::*;
 pub use lock::*;
 pub use origin::*;
 pub use store::*;
+pub use tree::*;
 
 use std::cell::OnceCell;
 use std::path::{Path, PathBuf};

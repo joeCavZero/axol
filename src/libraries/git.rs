@@ -6,7 +6,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use crate::libraries::lock::is_commit;
-use crate::libraries::origin::{AxolOrigin, fetch_url};
+use crate::libraries::origin::AxolOrigin;
 use crate::project::AxolGitReference;
 
 /// Settings of the user that would change the files, or run something, are
@@ -175,41 +175,92 @@ fn download_commit(url: &str, commit: &str, dir: &Path) -> Result<String, String
     checkout(commit, dir).map(|()| commit.to_string())
 }
 
-/// What to use from the repository `url` (as in an `axol.toml`) when nothing
-/// was asked for: the highest version among its tags, or else its default
-/// branch.
-pub fn choose_reference(url: &str, dir: &Path) -> Result<AxolGitReference, String> {
-    let url = fetch_url(url);
+/// The branches and tags of a repository, without downloading it.
+#[derive(Debug)]
+pub struct AxolRemoteRefs {
+    /// The output of `git ls-remote --symref`.
+    text: String,
+}
 
-    match git(dir, &["ls-remote", "--symref", &url, "HEAD", "refs/tags/*"]) {
-        Ok(refs) => reference_from(&refs),
-        Err(problem) => Err(problem),
+impl AxolRemoteRefs {
+    /// `url` is the one `git` uses; `dir` is only where it runs.
+    pub fn read(url: &str, dir: &Path) -> Result<Self, String> {
+        match git(
+            dir,
+            &[
+                "ls-remote",
+                "--symref",
+                url,
+                "HEAD",
+                "refs/heads/*",
+                "refs/tags/*",
+            ],
+        ) {
+            Ok(text) => Ok(Self { text }),
+            Err(problem) => Err(problem),
+        }
+    }
+
+    /// Pairs of a commit (or another reference) and a full name.
+    fn lines(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.text.lines().filter_map(|line| line.split_once('\t'))
+    }
+
+    fn find(&self, full_name: &str) -> Option<&str> {
+        self.lines()
+            .find(|(target, name)| *name == full_name && !target.starts_with("ref: "))
+            .map(|(target, _)| target)
+    }
+
+    /// The commit of a branch.
+    pub fn branch(&self, name: &str) -> Option<&str> {
+        self.find(&format!("refs/heads/{name}"))
+    }
+
+    /// The commit of a tag.
+    pub fn tag(&self, name: &str) -> Option<&str> {
+        // `^{}` is what an annotated tag points to.
+        self.find(&format!("refs/tags/{name}^{{}}"))
+            .or_else(|| self.find(&format!("refs/tags/{name}")))
+    }
+
+    /// The highest tag of the form `vX.Y.Z` or `X.Y.Z`.
+    pub fn highest_version(&self) -> Option<&str> {
+        self.lines()
+            .filter_map(|(_, name)| name.strip_prefix("refs/tags/"))
+            .filter_map(|tag| version_number(tag).map(|number| (number, tag)))
+            .max()
+            .map(|(_, tag)| tag)
+    }
+
+    /// What to use when nothing was asked for: the highest version, or else
+    /// the default branch.
+    pub fn choose(&self) -> Result<AxolGitReference, String> {
+        if let Some(tag) = self.highest_version() {
+            return Ok(AxolGitReference::Version(tag.to_string()));
+        }
+
+        let branch = self
+            .lines()
+            .filter(|(_, name)| *name == "HEAD")
+            .find_map(|(target, _)| target.strip_prefix("ref: refs/heads/"));
+
+        match branch {
+            Some(branch) => Ok(AxolGitReference::Branch(branch.to_string())),
+            None => Err(
+                "the repository has no vX.Y.Z tag and no default branch: choose with --version, --branch or --commit"
+                    .to_string(),
+            ),
+        }
     }
 }
 
-/// Reads the output of `git ls-remote --symref`.
-fn reference_from(refs: &str) -> Result<AxolGitReference, String> {
-    let lines = || refs.lines().filter_map(|line| line.split_once('\t'));
-
-    let version = lines()
-        .filter_map(|(_, name)| name.strip_prefix("refs/tags/"))
-        .filter_map(|tag| version_number(tag).map(|number| (number, tag)))
-        .max();
-
-    if let Some((_, tag)) = version {
-        return Ok(AxolGitReference::Version(tag.to_string()));
-    }
-
-    let branch = lines()
-        .filter(|(_, name)| *name == "HEAD")
-        .find_map(|(target, _)| target.strip_prefix("ref: refs/heads/"));
-
-    match branch {
-        Some(branch) => Ok(AxolGitReference::Branch(branch.to_string())),
-        None => Err(
-            "the repository has no vX.Y.Z tag and no default branch: choose with --version, --branch or --commit"
-                .to_string(),
-        ),
+/// Whether the tag `candidate` is a higher version than `current`. A tag that
+/// is not a version is never compared.
+pub fn is_newer(candidate: &str, current: &str) -> bool {
+    match (version_number(candidate), version_number(current)) {
+        (Some(candidate), Some(current)) => candidate > current,
+        _ => false,
     }
 }
 
@@ -237,15 +288,42 @@ fn version_number(tag: &str) -> Option<[u64; 3]> {
 mod tests {
     use super::*;
 
+    fn refs(text: &str) -> AxolRemoteRefs {
+        AxolRemoteRefs { text: text.into() }
+    }
+
+    #[test]
+    fn finds_branches_and_tags() {
+        let refs = refs(
+            "ref: refs/heads/main\tHEAD\na\tHEAD\na\trefs/heads/main\n\
+             x\trefs/remotes/o/refs/heads/dev\n\
+             b\trefs/tags/v1\nc\trefs/tags/v2\nd\trefs/tags/v2^{}",
+        );
+
+        assert_eq!(refs.branch("main"), Some("a"));
+        assert_eq!(refs.branch("dev"), None);
+        assert_eq!(refs.tag("v1"), Some("b"));
+        assert_eq!(refs.tag("v2"), Some("d"));
+        assert_eq!(refs.tag("v3"), None);
+    }
+
+    #[test]
+    fn newer_versions() {
+        assert!(is_newer("v1.10.0", "1.9.0"));
+        assert!(!is_newer("v1.0.0", "1.0.0"));
+        assert!(!is_newer("v1.0.0", "v2.0.0"));
+        assert!(!is_newer("v1.0.0", "stable"));
+    }
+
     #[test]
     fn versions_are_compared_as_numbers() {
-        let refs = "ref: refs/heads/main\tHEAD\nabc\tHEAD\n\
+        let text = "ref: refs/heads/main\tHEAD\nabc\tHEAD\n\
                     a\trefs/tags/v1.9.0\na\trefs/tags/v1.10.0\na\trefs/tags/v1.10.0^{}\n\
                     a\trefs/tags/1.2.3\na\trefs/tags/v2.0.0-beta\na\trefs/tags/v3\n\
                     a\trefs/tags/v+9.0.0\na\trefs/tags/x/v9.0.0\na\trefs/tags/v9..0";
 
         assert_eq!(
-            reference_from(refs),
+            refs(text).choose(),
             Ok(AxolGitReference::Version("v1.10.0".into()))
         );
     }
@@ -253,10 +331,10 @@ mod tests {
     #[test]
     fn without_versions_the_default_branch_is_used() {
         assert_eq!(
-            reference_from("ref: refs/heads/a/b\tHEAD\nabc\tHEAD\na\trefs/tags/beta"),
+            refs("ref: refs/heads/a/b\tHEAD\nabc\tHEAD\na\trefs/tags/beta").choose(),
             Ok(AxolGitReference::Branch("a/b".into()))
         );
-        assert!(reference_from("").is_err());
-        assert!(reference_from("abc\tHEAD").is_err());
+        assert!(refs("").choose().is_err());
+        assert!(refs("abc\tHEAD").choose().is_err());
     }
 }

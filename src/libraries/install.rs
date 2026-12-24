@@ -8,9 +8,10 @@ use std::path::{Path, PathBuf};
 use crate::libraries::edit::write_file;
 use crate::libraries::git;
 use crate::libraries::lock::{AxolLock, LOCK};
-use crate::libraries::origin::AxolOrigin;
+use crate::libraries::origin::{AxolOrigin, short_commit};
 use crate::libraries::store::{AxolStaged, AxolStore, check_library};
-use crate::project::{AxolDependency, AxolDependencySource, MANIFEST, load_project};
+use crate::libraries::update::AxolUpdate;
+use crate::project::{AxolDependency, AxolDependencySource, AxolManifest, MANIFEST, load_project};
 
 pub struct AxolInstaller {
     /// The project's folder, canonical.
@@ -34,6 +35,84 @@ pub struct AxolPlan {
 
     /// Of `libs/`.
     pub folders: BTreeSet<PathBuf>,
+
+    /// Every git dependency found, from the project's own on.
+    uses: Vec<AxolUse>,
+}
+
+/// A git dependency of the project or of a library.
+#[derive(Debug)]
+struct AxolUse {
+    origin: AxolOrigin,
+    commit: String,
+    /// The name of who has it.
+    user: String,
+}
+
+impl AxolPlan {
+    /// A warning for each repository used at more than one commit.
+    pub fn warnings(&self) -> Vec<String> {
+        // In the order they were found: the project's come first.
+        let mut repositories: Vec<Vec<&AxolUse>> = Vec::new();
+
+        for found in &self.uses {
+            let same = repositories
+                .iter_mut()
+                .find(|uses| uses[0].origin.same_repository(&found.origin));
+
+            match same {
+                Some(uses) => uses.push(found),
+                None => repositories.push(vec![found]),
+            }
+        }
+
+        repositories
+            .iter()
+            .filter_map(|uses| versions_warning(uses))
+            .collect()
+    }
+}
+
+/// The warning for the uses of one repository, if they have different
+/// commits.
+fn versions_warning(uses: &[&AxolUse]) -> Option<String> {
+    // Commit, what it is called and who uses it.
+    let mut versions: Vec<(&str, String, Vec<&str>)> = Vec::new();
+
+    for found in uses {
+        match versions.iter_mut().find(|v| v.0 == found.commit) {
+            Some((_, _, users)) if users.contains(&found.user.as_str()) => {}
+            Some((_, _, users)) => users.push(&found.user),
+            None => versions.push((&found.commit, found.origin.label(), vec![&found.user])),
+        }
+    }
+
+    if versions.len() < 2 {
+        return None;
+    }
+
+    let labels: HashSet<&String> = versions.iter().map(|(_, label, _)| label).collect();
+    let clear = labels.len() == versions.len();
+
+    let shown: Vec<String> = versions
+        .iter()
+        .map(|(commit, label, users)| {
+            let users = users.join(", ");
+
+            if clear {
+                format!("{label} (by {users})")
+            } else {
+                format!("{label} at {} (by {users})", short_commit(commit))
+            }
+        })
+        .collect();
+
+    Some(format!(
+        "{} is used in {} versions: {}. Their types are different types and their globals are not shared.",
+        uses[0].origin.repository(),
+        versions.len(),
+        shown.join(", ")
+    ))
 }
 
 /// What `AxolInstaller::apply` did.
@@ -143,14 +222,39 @@ impl AxolInstaller {
         Ok(Some((commit, folder)))
     }
 
+    /// Looks for new commits of `dependencies`, some of the project's, and of
+    /// theirs. The next `plan` uses them.
+    pub fn update(&mut self, dependencies: &[AxolDependency]) -> Result<AxolUpdate, String> {
+        let mut update = AxolUpdate::default();
+
+        // The project's name is not used: this plan is discarded.
+        match self.walk("", dependencies, Some(&mut update)) {
+            Ok(_) => Ok(update),
+            Err(problem) => Err(problem),
+        }
+    }
+
+    /// Goes through the dependencies of the project, and all of theirs.
+    /// `None` if a library is missing and nothing may be downloaded.
+    pub fn plan(&mut self, project: &AxolManifest) -> Result<Option<AxolPlan>, String> {
+        self.walk(&project.name, &project.dependencies, None)
+    }
+
     /// Goes through `dependencies`, the ones of the project, and all of
     /// theirs. `None` if a library is missing and nothing may be downloaded.
-    pub fn plan(&mut self, dependencies: &[AxolDependency]) -> Result<Option<AxolPlan>, String> {
+    /// With `update`, looks for the new commit of each one first.
+    fn walk(
+        &mut self,
+        project: &str,
+        dependencies: &[AxolDependency],
+        mut update: Option<&mut AxolUpdate>,
+    ) -> Result<Option<AxolPlan>, String> {
         let mut plan = AxolPlan::default();
         let mut seen = HashSet::from([self.dir.clone()]);
-        let mut pending = VecDeque::from([(self.dir.clone(), dependencies.to_vec())]);
+        let mut pending =
+            VecDeque::from([(self.dir.clone(), project.to_string(), dependencies.to_vec())]);
 
-        while let Some((dir, dependencies)) = pending.pop_front() {
+        while let Some((dir, user, dependencies)) = pending.pop_front() {
             for AxolDependency { name, source } in dependencies {
                 let library = match source {
                     AxolDependencySource::Path(path) => {
@@ -173,6 +277,18 @@ impl AxolInstaller {
                             Err(problem) => return Err(format!("library '{name}': {problem}")),
                         };
 
+                        if let Some(update) = update.as_deref_mut() {
+                            let key = origin.key();
+                            let locked = self.known.get(&key).map(String::as_str);
+                            let user = (dir != self.dir).then_some(user.as_str());
+
+                            match update.commit(&name, &origin, locked, user, &self.dir) {
+                                Ok(Some(commit)) => self.known.insert(key, commit),
+                                Ok(None) => {}
+                                Err(problem) => return Err(problem),
+                            }
+                        }
+
                         let (commit, folder) = match self.library(&name, &origin) {
                             Ok(Some(found)) => found,
                             Ok(None) => return Ok(None),
@@ -181,7 +297,12 @@ impl AxolInstaller {
 
                         let files = self.files(&folder);
 
-                        plan.lock.insert(origin.key(), commit);
+                        plan.lock.insert(origin.key(), commit.clone());
+                        plan.uses.push(AxolUse {
+                            origin,
+                            commit,
+                            user: user.clone(),
+                        });
                         plan.folders.insert(folder);
 
                         files
@@ -193,7 +314,9 @@ impl AxolInstaller {
                 }
 
                 match load_project(&library) {
-                    Ok(project) => pending.push_back((library, project.manifest.dependencies)),
+                    Ok(project) => {
+                        pending.push_back((library, name, project.manifest.dependencies));
+                    }
                     Err(problem) => return Err(format!("library '{name}': {problem}")),
                 }
             }

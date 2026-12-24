@@ -1,9 +1,9 @@
 use std::env;
 use std::path::{Path, PathBuf};
 
-use crate::debug::error::{format_message, stderr_wants_color};
+use crate::debug::error::{format_message, format_warning, stderr_wants_color};
 use crate::execute::*;
-use crate::libraries::{self, AxolAddRequest};
+use crate::libraries::{self, AxolAddRequest, AxolReport};
 use crate::project::{create_library, create_project, find_project, is_dependency_name};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -26,6 +26,12 @@ pub enum AxolCLI {
     /// `axol add --git <url> ...` or `axol add --path <folder> ...`; the
     /// error is a problem in the arguments.
     Add(Result<AxolAddRequest, String>),
+    /// `axol update [name]` moves branches to their newest commits.
+    Update {
+        name: Option<String>,
+    },
+    /// `axol libs` shows the tree of libraries.
+    Libs,
     /// `axol remove <name>` removes a dependency.
     Remove {
         name: String,
@@ -48,6 +54,10 @@ impl AxolCLI {
             Some("install") if args.len() == 0 => AxolCLI::Install,
 
             Some("add") => AxolCLI::Add(parse_add(args)),
+
+            Some("update") => parse_update(args),
+
+            Some("libs") if args.len() == 0 => AxolCLI::Libs,
 
             Some("remove") => parse_remove(args),
 
@@ -159,7 +169,13 @@ impl AxolCLI {
                 1
             }
 
-            Self::Remove { name } => run_command(|cwd| libraries::remove(cwd, name)),
+            Self::Update { name } => run_command(|cwd| libraries::update(cwd, name.as_deref())),
+
+            Self::Libs => run_command(|cwd| libraries::libs(cwd).map(only_message)),
+
+            Self::Remove { name } => {
+                run_command(|cwd| libraries::remove(cwd, name).map(only_message))
+            }
 
             Self::Version => {
                 print_version();
@@ -174,17 +190,29 @@ impl AxolCLI {
     }
 }
 
+fn only_message(message: String) -> AxolReport {
+    AxolReport {
+        message,
+        warnings: Vec::new(),
+    }
+}
+
 /// Runs a command on the current folder, prints what it returns and gives
 /// the exit code.
-fn run_command(command: impl FnOnce(&Path) -> Result<String, String>) -> i32 {
+fn run_command(command: impl FnOnce(&Path) -> Result<AxolReport, String>) -> i32 {
     let result = match env::current_dir() {
         Ok(cwd) => command(&cwd),
         Err(e) => Err(format!("cannot read the current folder: {e}")),
     };
 
     match result {
-        Ok(message) => {
-            println!("{message}");
+        Ok(report) => {
+            println!("{}", report.message);
+
+            for warning in &report.warnings {
+                eprintln!("{}", format_warning(warning));
+            }
+
             0
         }
 
@@ -301,6 +329,17 @@ fn parse_add(mut args: impl Iterator<Item = String>) -> Result<AxolAddRequest, S
     Ok(request)
 }
 
+/// Parses the arguments after `update`: at most one name.
+fn parse_update(mut args: impl Iterator<Item = String>) -> AxolCLI {
+    match (args.next(), args.next()) {
+        (None, _) => AxolCLI::Update { name: None },
+
+        (Some(name), None) if !name.starts_with('-') => AxolCLI::Update { name: Some(name) },
+
+        _ => AxolCLI::Help,
+    }
+}
+
 /// Parses the arguments after `remove`: exactly one name.
 fn parse_remove(mut args: impl Iterator<Item = String>) -> AxolCLI {
     match (args.next(), args.next()) {
@@ -344,6 +383,10 @@ COMMANDS:
     add --path <folder>           Add a library from a folder
     add ... --as <name>           Choose the name it is imported with
     remove <name>                 Remove a library from the project
+    update [name]                 Move the libraries that follow a branch to
+                                  its newest commit (only <name> and what it
+                                  uses, if given), and tell about new versions
+    libs                          Show the libraries as a tree
     version                       Show Axol version
     help                          Show this help
 "
@@ -432,6 +475,17 @@ mod tests {
             parse(&["remove", "x"]),
             AxolCLI::Remove { name: "x".into() }
         );
+        assert_eq!(parse(&["update"]), AxolCLI::Update { name: None });
+        assert_eq!(
+            parse(&["update", "x"]),
+            AxolCLI::Update {
+                name: Some("x".into())
+            }
+        );
+        assert_eq!(parse(&["update", "x", "y"]), AxolCLI::Help);
+        assert_eq!(parse(&["update", "--all"]), AxolCLI::Help);
+        assert_eq!(parse(&["libs"]), AxolCLI::Libs);
+        assert_eq!(parse(&["libs", "x"]), AxolCLI::Help);
         assert_eq!(parse(&["remove"]), AxolCLI::Help);
         assert_eq!(parse(&["remove", "x", "y"]), AxolCLI::Help);
 

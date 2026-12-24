@@ -72,6 +72,16 @@ impl AxolOrigin {
         &self.reference
     }
 
+    /// The tag, the branch or the start of the commit.
+    pub fn label(&self) -> String {
+        match &self.reference {
+            AxolGitReference::Version(name) | AxolGitReference::Branch(name) => name.clone(),
+            AxolGitReference::Commit(commit) => {
+                short_commit(&commit.to_ascii_lowercase()).to_string()
+            }
+        }
+    }
+
     /// The commit, when the origin itself names it.
     pub fn commit(&self) -> Option<String> {
         match &self.reference {
@@ -80,14 +90,19 @@ impl AxolOrigin {
         }
     }
 
-    /// The origin's name in `axol.lock`:
-    /// `github:joecavzero/vec2 version=v1.0.0`.
-    pub fn key(&self) -> String {
-        let url = if self.url.starts_with("github:") {
+    /// The repository, as in `axol.lock`: `github:joecavzero/vec2`.
+    pub fn repository(&self) -> String {
+        if self.url.starts_with("github:") {
             self.url.to_ascii_lowercase()
         } else {
             self.url.clone()
-        };
+        }
+    }
+
+    /// The origin's name in `axol.lock`:
+    /// `github:joecavzero/vec2 version=v1.0.0`.
+    pub fn key(&self) -> String {
+        let url = self.repository();
 
         match &self.reference {
             AxolGitReference::Version(name) => format!("{url} version={name}"),
@@ -96,6 +111,11 @@ impl AxolOrigin {
                 format!("{url} commit={}", commit.to_ascii_lowercase())
             }
         }
+    }
+
+    /// However each one writes it.
+    pub fn same_repository(&self, other: &Self) -> bool {
+        self.folder == other.folder
     }
 
     /// The address `git` uses.
@@ -107,10 +127,15 @@ impl AxolOrigin {
     /// and commit give the same folder, however the origin is written.
     pub fn folder(&self, commit: &str) -> PathBuf {
         let mut folder: PathBuf = self.folder.iter().collect();
-        folder.push(&commit[..COMMIT_DIGITS.min(commit.len())]);
+        folder.push(short_commit(commit));
 
         folder
     }
+}
+
+/// The start of a commit, as in the name of its folder.
+pub fn short_commit(commit: &str) -> &str {
+    &commit[..COMMIT_DIGITS.min(commit.len())]
 }
 
 /// The address `git` uses for a repository of an `axol.toml`.

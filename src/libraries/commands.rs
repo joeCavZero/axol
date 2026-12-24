@@ -1,14 +1,14 @@
-//! `axol install`, `axol add` and `axol remove`. Each one gets the current
-//! folder, works on the project around it, and returns what to tell the
-//! user.
+//! `axol install`, `axol add`, `axol update` and `axol remove`. Each one gets
+//! the current folder, works on the project around it, and returns what to
+//! tell the user.
 
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 use crate::libraries::edit::{add_dependency, remove_dependency};
-use crate::libraries::git::choose_reference;
+use crate::libraries::git::AxolRemoteRefs;
 use crate::libraries::install::{AxolChanges, AxolInstaller, AxolManifestEdit, write_manifest};
-use crate::libraries::origin::AxolOrigin;
+use crate::libraries::origin::{AxolOrigin, fetch_url};
 use crate::project::{
     AxolDependency, AxolDependencySource, AxolGitReference, AxolPackage, AxolProject,
     AxolSourceFields, MANIFEST, MODULE_FILE, check_git_url, find_project, is_dependency_name,
@@ -26,43 +26,99 @@ pub struct AxolAddRequest {
     pub name: Option<String>,
 }
 
+/// What a command that worked tells the user.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AxolReport {
+    pub message: String,
+    pub warnings: Vec<String>,
+}
+
 /// Installs what is missing and removes what is not used.
-pub fn install(cwd: &Path) -> Result<String, String> {
+pub fn install(cwd: &Path) -> Result<AxolReport, String> {
     let project = match find_project(cwd) {
         Ok(project) => project,
         Err(problem) => return Err(problem),
     };
 
-    match install_dependencies(&project.root, &project.manifest.dependencies) {
-        Ok(changes) if changes == AxolChanges::default() => {
-            Ok("Nothing to do: every library is installed".to_string())
-        }
-
-        Ok(changes) => Ok(describe(&changes)),
-
-        Err(problem) => Err(problem),
-    }
-}
-
-fn install_dependencies(
-    dir: &Path,
-    dependencies: &[AxolDependency],
-) -> Result<AxolChanges, String> {
-    let mut installer = match AxolInstaller::new(dir, true) {
+    let mut installer = match AxolInstaller::new(&project.root, true) {
         Ok(installer) => installer,
         Err(problem) => return Err(problem),
     };
 
-    let plan = match installer.plan(dependencies) {
+    let plan = match installer.plan(&project.manifest) {
         Ok(plan) => plan.unwrap_or_default(),
         Err(problem) => return Err(problem),
     };
 
-    installer.apply(&plan, None)
+    let message = match installer.apply(&plan, None) {
+        Ok(changes) if changes == AxolChanges::default() => {
+            "Nothing to do: every library is installed".to_string()
+        }
+
+        Ok(changes) => describe(&changes),
+
+        Err(problem) => return Err(problem),
+    };
+
+    Ok(AxolReport {
+        message,
+        warnings: plan.warnings(),
+    })
+}
+
+/// Moves the branches in `axol.lock` to their newest commits, for the
+/// dependency `name` and the ones it has, or for all of them. Never changes
+/// `axol.toml`.
+pub fn update(cwd: &Path, name: Option<&str>) -> Result<AxolReport, String> {
+    let project = match find_project(cwd) {
+        Ok(project) => project,
+        Err(problem) => return Err(problem),
+    };
+
+    let mut chosen = project.manifest.dependencies.clone();
+
+    if let Some(name) = name {
+        chosen.retain(|dependency| dependency.name == name);
+
+        if chosen.is_empty() {
+            return Err(not_a_dependency(name, &project));
+        }
+    }
+
+    let mut installer = match AxolInstaller::new(&project.root, true) {
+        Ok(installer) => installer,
+        Err(problem) => return Err(problem),
+    };
+
+    let update = match installer.update(&chosen) {
+        Ok(update) => update,
+        Err(problem) => return Err(problem),
+    };
+
+    let plan = match installer.plan(&project.manifest) {
+        Ok(plan) => plan.unwrap_or_default(),
+        Err(problem) => return Err(problem),
+    };
+
+    match installer.apply(&plan, None) {
+        Ok(_) => {}
+        Err(problem) => return Err(problem),
+    }
+
+    let message = if update.lines.is_empty() {
+        "Nothing to update".to_string()
+    } else {
+        update.lines.join("\n")
+    };
+
+    let mut warnings = update.warnings;
+    warnings.extend(plan.warnings());
+
+    Ok(AxolReport { message, warnings })
 }
 
 /// Adds a dependency to `axol.toml` and installs it.
-pub fn add(cwd: &Path, request: &AxolAddRequest) -> Result<String, String> {
+pub fn add(cwd: &Path, request: &AxolAddRequest) -> Result<AxolReport, String> {
     let (project, text) = match open_project(cwd) {
         Ok(opened) => opened,
         Err(problem) => return Err(problem),
@@ -107,20 +163,23 @@ pub fn add(cwd: &Path, request: &AxolAddRequest) -> Result<String, String> {
         Err(problem) => return Err(problem),
     };
 
-    let mut dependencies = project.manifest.dependencies;
-    dependencies.push(dependency.clone());
+    let mut manifest = project.manifest;
+    manifest.dependencies.push(dependency.clone());
 
-    let plan = match installer.plan(&dependencies) {
+    let plan = match installer.plan(&manifest) {
         Ok(plan) => plan.unwrap_or_default(),
         Err(problem) => return Err(problem),
     };
 
     match installer.apply(&plan, Some(&edit)) {
-        Ok(_) => Ok(format!(
-            "Added {}\nImport it with import(\"@{}\")",
-            dependency.to_line(),
-            dependency.name
-        )),
+        Ok(_) => Ok(AxolReport {
+            message: format!(
+                "Added {}\nImport it with import(\"@{}\")",
+                dependency.to_line(),
+                dependency.name
+            ),
+            warnings: plan.warnings(),
+        }),
         Err(problem) => Err(problem),
     }
 }
@@ -137,10 +196,7 @@ pub fn remove(cwd: &Path, name: &str) -> Result<String, String> {
         Some(new) => AxolManifestEdit { old: text, new },
 
         None => {
-            return Err(format!(
-                "library '{name}' is not in the [dependencies] of '{}'",
-                project.root.join(MANIFEST).to_string_lossy()
-            ));
+            return Err(not_a_dependency(name, &project));
         }
     };
 
@@ -149,10 +205,12 @@ pub fn remove(cwd: &Path, name: &str) -> Result<String, String> {
         Err(problem) => return Err(problem),
     };
 
-    let mut dependencies = project.manifest.dependencies;
-    dependencies.retain(|dependency| dependency.name != name);
+    let mut manifest = project.manifest;
+    manifest
+        .dependencies
+        .retain(|dependency| dependency.name != name);
 
-    match installer.plan(&dependencies) {
+    match installer.plan(&manifest) {
         Ok(Some(plan)) => match installer.apply(&plan, Some(&edit)) {
             Ok(_) => Ok(format!("Removed {name}")),
             Err(problem) => Err(problem),
@@ -166,6 +224,13 @@ pub fn remove(cwd: &Path, name: &str) -> Result<String, String> {
             Err(problem) => Err(problem),
         },
     }
+}
+
+fn not_a_dependency(name: &str, project: &AxolProject) -> String {
+    format!(
+        "library '{name}' is not in the [dependencies] of '{}'",
+        project.root.join(MANIFEST).to_string_lossy()
+    )
 }
 
 /// The project around `cwd` and the text of its `axol.toml`.
@@ -247,7 +312,10 @@ fn git_library(
             Err(problem) => return Err(problem),
         }
 
-        match choose_reference(url, installer.dir()) {
+        let chosen =
+            AxolRemoteRefs::read(&fetch_url(url), installer.dir()).and_then(|refs| refs.choose());
+
+        match chosen {
             Ok(AxolGitReference::Version(name)) => fields.version = Some(name),
             Ok(AxolGitReference::Branch(name)) => fields.branch = Some(name),
             Ok(AxolGitReference::Commit(name)) => fields.commit = Some(name),

@@ -41,6 +41,8 @@ axol add --git github:joeCavZero/vec2 --version v1.0.0    # a tag
 axol add --git https://gitlab.com/ana/physics.git --branch main
 axol add --path ../util                                   # a folder
 axol remove vec2
+axol update                                               # see "Updating"
+axol libs                                                 # shows them all
 ```
 
 `axol add` writes the library in the `[dependencies]` of `axol.toml` and
@@ -94,8 +96,8 @@ never does, and never installs anything.
 
 **`axol.lock`** has the exact commit of each git library. Once a library is
 there, that commit is always the one used, even if the branch goes on or the
-tag is moved, so everyone working on the project gets the same files. To
-follow a branch again, delete its line and run `axol install`.
+tag is moved, so everyone working on the project gets the same files. Only
+[`axol update`](#updating) changes it.
 
 | File        | In your repository?                                                    |
 |-------------|------------------------------------------------------------------------|
@@ -111,9 +113,54 @@ runs. It must have a valid `axol.toml` and a `mod.fire`, no symbolic link that
 is broken or leads out of it, and no `path` dependencies. Git submodules are
 not downloaded.
 
-Two versions of a library can be used at once, for example by two other
-libraries: each one is a separate package. Dependencies that lead to the same
-repository and commit share one.
+### Updating
+
+`axol update` asks the repositories for news about every git library of the
+project, including the ones that libraries use. `axol update <name>` does it
+only for that dependency of the project and the ones it has. `axol.toml` never
+changes, and if anything fails neither does `axol.lock`.
+
+| Dependency | What `axol update` does                                                 |
+|------------|-------------------------------------------------------------------------|
+| `branch`   | moves to its newest commit: `vec2: 3f9c2ab81d04 -> b77e01c95a2f`        |
+| `version`  | stays, and tells if there is a higher one: `vec2: v1.0.0 (v1.2.0 is available: change version in axol.toml)` |
+| `commit`   | stays                                                                   |
+
+If a tag now points to another commit, it warns and keeps the commit of
+`axol.lock`. A tag should never move: find out why before trusting the new
+one.
+
+The same repository and branch have one line in `axol.lock`. So updating a
+library also moves what it shares with others.
+
+### Seeing what is used
+
+`axol libs` shows every library, without using the network:
+
+```text
+game 0.1.0
+├── vec2 v1.0.0 (3f9c2ab81d04) github:joeCavZero/vec2
+├── physics main (b77e01c95a2f) https://gitlab.com/ana/physics.git
+│   └── vec2 v2.0.0 (91aa03e7c5d2) github:joeCavZero/vec2
+└── util path ../util
+```
+
+In place of the commit, `(not installed)` asks for an `axol install`. At the
+end of a line, `(not found)` is a `path` without a library, and `(cycle)` a
+library that is already open above, so it is not shown again.
+
+### Two versions at once
+
+Two libraries can use different versions of a third one: each version is a
+separate package. Dependencies that lead to the same repository and commit
+share one. `axol install`, `axol add` and `axol update` warn about it:
+
+```text
+warning: github:joecavzero/vec2 is used in 2 versions: v1.0.0 (by game), v2.0.0 (by physics). Their types are different types and their globals are not shared.
+```
+
+So a `Vec2` made by one is not a `Vec2` for the other. When that matters, use
+the same version everywhere.
 
 ## Import rules
 
