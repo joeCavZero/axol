@@ -1,8 +1,9 @@
 use std::env;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::debug::error::{format_message, stderr_wants_color};
 use crate::execute::*;
+use crate::libraries::{self, AxolAddRequest};
 use crate::project::{create_library, create_project, find_project, is_dependency_name};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -20,6 +21,15 @@ pub enum AxolCLI {
         lib: bool,
         name: Option<String>,
     },
+    /// `axol install` downloads what `[dependencies]` needs.
+    Install,
+    /// `axol add --git <url> ...` or `axol add --path <folder> ...`; the
+    /// error is a problem in the arguments.
+    Add(Result<AxolAddRequest, String>),
+    /// `axol remove <name>` removes a dependency.
+    Remove {
+        name: String,
+    },
     Version,
     Help,
 }
@@ -34,6 +44,12 @@ impl AxolCLI {
             Some("run") => parse_run(args),
 
             Some("new") => parse_new(args),
+
+            Some("install") if args.len() == 0 => AxolCLI::Install,
+
+            Some("add") => AxolCLI::Add(parse_add(args)),
+
+            Some("remove") => parse_remove(args),
 
             Some("version") | Some("-v") | Some("--version") => AxolCLI::Version,
 
@@ -134,6 +150,17 @@ impl AxolCLI {
                 }
             }
 
+            Self::Install => run_command(libraries::install),
+
+            Self::Add(Ok(request)) => run_command(|cwd| libraries::add(cwd, request)),
+
+            Self::Add(Err(problem)) => {
+                eprintln!("{}", format_message(problem));
+                1
+            }
+
+            Self::Remove { name } => run_command(|cwd| libraries::remove(cwd, name)),
+
             Self::Version => {
                 print_version();
                 0
@@ -143,6 +170,27 @@ impl AxolCLI {
                 print_help();
                 0
             }
+        }
+    }
+}
+
+/// Runs a command on the current folder, prints what it returns and gives
+/// the exit code.
+fn run_command(command: impl FnOnce(&Path) -> Result<String, String>) -> i32 {
+    let result = match env::current_dir() {
+        Ok(cwd) => command(&cwd),
+        Err(e) => Err(format!("cannot read the current folder: {e}")),
+    };
+
+    match result {
+        Ok(message) => {
+            println!("{message}");
+            0
+        }
+
+        Err(problem) => {
+            eprintln!("{}", format_message(&problem));
+            1
         }
     }
 }
@@ -218,6 +266,49 @@ fn parse_new(args: impl Iterator<Item = String>) -> AxolCLI {
     }
 }
 
+/// Parses the arguments after `add`: each flag at most once, with a value.
+fn parse_add(mut args: impl Iterator<Item = String>) -> Result<AxolAddRequest, String> {
+    const USAGE: &str = "usage: axol add --git <url> [--version <tag> | --branch <name> | --commit <commit>] [--as <name>], or axol add --path <folder> [--as <name>]";
+
+    let mut request = AxolAddRequest::default();
+    let source = &mut request.source;
+
+    while let Some(flag) = args.next() {
+        let slot = match flag.as_str() {
+            "--git" => &mut source.git,
+            "--path" => &mut source.path,
+            "--version" => &mut source.version,
+            "--branch" => &mut source.branch,
+            "--commit" => &mut source.commit,
+            "--as" => &mut request.name,
+            _ => return Err(format!("unexpected argument '{flag}' ({USAGE})")),
+        };
+
+        if slot.is_some() {
+            return Err(format!("'{flag}' is set twice"));
+        }
+
+        match args.next() {
+            Some(value) => *slot = Some(value),
+            None => return Err(format!("missing the value of '{flag}' ({USAGE})")),
+        }
+    }
+
+    if source.git.is_none() && source.path.is_none() {
+        return Err(format!("missing '--git' or '--path' ({USAGE})"));
+    }
+
+    Ok(request)
+}
+
+/// Parses the arguments after `remove`: exactly one name.
+fn parse_remove(mut args: impl Iterator<Item = String>) -> AxolCLI {
+    match (args.next(), args.next()) {
+        (Some(name), None) if !name.starts_with('-') => AxolCLI::Remove { name },
+        _ => AxolCLI::Help,
+    }
+}
+
 fn print_version() {
     println!("Axol {}", env!("CARGO_PKG_VERSION"));
 }
@@ -243,6 +334,16 @@ COMMANDS:
     run <file.fire> [args...]     Run a single file (calls main; std imports
                                   only). Arguments after the file go to the
                                   program, even when they look like flags.
+    install                       Install the libraries of [dependencies] in
+                                  .axol/, at the commits of axol.lock, and
+                                  remove the ones no longer used
+    add --git <url> [--version <tag> | --branch <name> | --commit <commit>]
+                                  Add a library from a git repository, such
+                                  as github:owner/repo (by default, its
+                                  highest vX.Y.Z tag), and install it
+    add --path <folder>           Add a library from a folder
+    add ... --as <name>           Choose the name it is imported with
+    remove <name>                 Remove a library from the project
     version                       Show Axol version
     help                          Show this help
 "
@@ -321,6 +422,51 @@ mod tests {
         assert_eq!(parse(&["new", "--lib", "--lib"]), AxolCLI::Help);
         assert_eq!(parse(&["new", "a", "b"]), AxolCLI::Help);
         assert_eq!(parse(&["new", "--x"]), AxolCLI::Help);
+    }
+
+    #[test]
+    fn parses_library_commands() {
+        assert_eq!(parse(&["install"]), AxolCLI::Install);
+        assert_eq!(parse(&["install", "x"]), AxolCLI::Help);
+        assert_eq!(
+            parse(&["remove", "x"]),
+            AxolCLI::Remove { name: "x".into() }
+        );
+        assert_eq!(parse(&["remove"]), AxolCLI::Help);
+        assert_eq!(parse(&["remove", "x", "y"]), AxolCLI::Help);
+
+        let AxolCLI::Add(Ok(request)) = parse(&[
+            "add",
+            "--as",
+            "x",
+            "--git",
+            "github:a/b",
+            "--branch",
+            "main",
+        ]) else {
+            panic!("expected a request");
+        };
+
+        assert_eq!(request.name.as_deref(), Some("x"));
+        assert_eq!(request.source.git.as_deref(), Some("github:a/b"));
+        assert_eq!(request.source.branch.as_deref(), Some("main"));
+
+        for (args, expected) in [
+            (&["add"][..], "missing '--git' or '--path'"),
+            (&["add", "--as", "x"], "missing '--git' or '--path'"),
+            (&["add", "--git"], "missing the value of '--git'"),
+            (&["add", "x"], "unexpected argument 'x'"),
+            (
+                &["add", "--path", "a", "--path", "b"],
+                "'--path' is set twice",
+            ),
+        ] {
+            let AxolCLI::Add(Err(error)) = parse(args) else {
+                panic!("expected an error: {args:?}");
+            };
+
+            assert!(error.contains(expected), "{args:?}: {error}");
+        }
     }
 
     #[test]

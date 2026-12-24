@@ -178,7 +178,7 @@ pub fn parse_manifest(text: &str) -> Result<AxolManifest, String> {
 }
 
 /// The line without a `#` comment (a `#` inside quotes is kept).
-fn strip_comment(line: &str) -> &str {
+pub(crate) fn strip_comment(line: &str) -> &str {
     let mut in_string = false;
     let mut escaped = false;
 
@@ -209,8 +209,13 @@ fn parse_string(value: &str) -> Option<String> {
     }
 }
 
+/// `text` as a double-quoted string.
+pub(crate) fn quote(text: &str) -> String {
+    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
 /// The double-quoted string `text` starts with, and what comes after it.
-pub(super) fn take_string(text: &str) -> Option<(String, &str)> {
+pub(crate) fn take_string(text: &str) -> Option<(String, &str)> {
     let mut chars = text.strip_prefix('"')?.chars();
     let mut out = String::new();
 

@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use super::dependency::{AxolDependency, AxolDependencySource};
+use crate::libraries::{AxolLibraries, AxolOrigin};
+
 use super::project::{AxolProject, MANIFEST, MODULE_FILE, load_project};
 
 /// A project whose files can be imported.
@@ -98,9 +100,20 @@ impl AxolPackage {
 #[derive(Debug, Default)]
 pub struct AxolPackages {
     loaded: RefCell<HashMap<PathBuf, Rc<AxolPackage>>>,
+
+    /// The git libraries of the main project, which every package uses.
+    installed: Option<AxolLibraries>,
 }
 
 impl AxolPackages {
+    /// The packages of a run of the project `main`.
+    pub fn new(main: &AxolPackage) -> Self {
+        Self {
+            loaded: RefCell::default(),
+            installed: Some(AxolLibraries::new(&main.dir)),
+        }
+    }
+
     pub fn insert(&self, package: AxolPackage) -> Rc<AxolPackage> {
         let package = Rc::new(package);
 
@@ -130,8 +143,29 @@ impl AxolPackages {
         };
 
         let package = match &dependency.source {
-            AxolDependencySource::Git { .. } => {
-                return Err("git libraries are not supported yet".to_string());
+            AxolDependencySource::Git { url, reference } => {
+                let found =
+                    AxolOrigin::new(url, reference).and_then(|origin| match &self.installed {
+                        Some(installed) => installed.find(&origin),
+                        None => Ok(None),
+                    });
+
+                let dir = match found {
+                    Ok(Some(dir)) => dir,
+
+                    Ok(None) => {
+                        return Err(format!(
+                            "library '{name}' is not installed: run 'axol install'"
+                        ));
+                    }
+
+                    Err(problem) => return Err(format!("library '{name}': {problem}")),
+                };
+
+                match self.open(name, &dir) {
+                    Ok(package) => package,
+                    Err(problem) => return Err(problem),
+                }
             }
 
             AxolDependencySource::Path(path) => match self.open(name, &importer.dir.join(path)) {

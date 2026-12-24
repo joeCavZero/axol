@@ -29,8 +29,29 @@ Without one, `axol run` fails with
 
 ## Using a library
 
-List it in the `[dependencies]` of the project's `axol.toml`, then import it
-as `"@name"`:
+> **A library can do everything your program can.** It runs in the same
+> process, with the same std: it can read and delete files, run commands with
+> `process` and call native code with `ffi`. Only add libraries you trust.
+
+From anywhere inside the project:
+
+```text
+axol add --git github:joeCavZero/vec2                     # its highest version
+axol add --git github:joeCavZero/vec2 --version v1.0.0    # a tag
+axol add --git https://gitlab.com/ana/physics.git --branch main
+axol add --path ../util                                   # a folder
+axol remove vec2
+```
+
+`axol add` writes the library in the `[dependencies]` of `axol.toml` and
+installs it. Its name is the one the library gives itself; `--as <name>`
+chooses another. If anything fails, the project stays as it was.
+
+Without `--version`, `--branch` or `--commit`, it takes the highest tag of the
+form `vX.Y.Z` or `X.Y.Z`; if there is none, the repository's default branch.
+
+The section can also be written by hand, followed by `axol install`. Then
+import the library as `"@name"`:
 
 ```toml
 name = "game"
@@ -41,9 +62,6 @@ util    = { path = "../util" }
 vec2    = { git = "github:joeCavZero/vec2", version = "v1.0.0" }
 physics = { git = "https://gitlab.com/ana/physics.git", branch = "main" }
 ```
-
-**Only `path` libraries work for now.** A `git` dependency is read and
-checked, but importing it fails with `git libraries are not supported yet`.
 
 Each dependency takes one line. The name is the one used in the import, and
 need not be the library's own `name`: it has only `a-z`, `0-9`, `_` and `-`,
@@ -62,6 +80,40 @@ can't hold a password or token; `ssh://git@host/...` is fine.
 
 A `path` library is used where it is: nothing is copied, and its changes show
 up in the next run.
+
+## Git libraries
+
+They are downloaded by the `git` program, which must be installed, to the
+`.axol/` folder next to the project's `axol.toml`. Private repositories work
+if `git` can already open them without asking for a password.
+
+**`axol install`** makes `.axol/` match the project: it downloads what is
+missing, including the libraries that libraries use, and removes what is no
+longer used. With nothing missing, it does not use the network. `axol run`
+never does, and never installs anything.
+
+**`axol.lock`** has the exact commit of each git library. Once a library is
+there, that commit is always the one used, even if the branch goes on or the
+tag is moved, so everyone working on the project gets the same files. To
+follow a branch again, delete its line and run `axol install`.
+
+| File        | In your repository?                                                    |
+|-------------|------------------------------------------------------------------------|
+| `axol.toml` | yes                                                                    |
+| `axol.lock` | yes: whoever clones the project runs `axol install` and gets the same commits |
+| `.axol/`    | no: it has its own `.gitignore`, and `axol install` creates it again   |
+
+Only the `axol.lock` and `.axol/` of the project being run count: those of a
+library are ignored.
+
+A downloaded library is checked before it is installed, and none of its code
+runs. It must have a valid `axol.toml` and a `mod.fire`, no symbolic link that
+is broken or leads out of it, and no `path` dependencies. Git submodules are
+not downloaded.
+
+Two versions of a library can be used at once, for example by two other
+libraries: each one is a separate package. Dependencies that lead to the same
+repository and commit share one.
 
 ## Import rules
 
@@ -94,5 +146,6 @@ A dependency is only looked for when it is imported. These errors come after
 | Error                                                          | What to do                                  |
 |----------------------------------------------------------------|---------------------------------------------|
 | `library 'name' is not in the [dependencies] of '...'`         | add it to that `axol.toml`                  |
+| `library 'name' is not installed: run 'axol install'`          | run `axol install`                          |
 | `library 'name' not found: no axol.toml in '...'`              | fix its `path`                              |
 | `library 'name' exports nothing: no mod.fire in '...'`         | create that `mod.fire` in the library       |

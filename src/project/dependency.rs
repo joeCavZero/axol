@@ -5,7 +5,7 @@
 //! util = { path = "../util" }
 //! ```
 
-use super::project::take_string;
+use super::project::{quote, take_string};
 
 /// A library a project uses, imported with `import("@name")`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,6 +35,37 @@ pub enum AxolGitReference {
     Branch(String),
     /// 40 hexadecimal digits.
     Commit(String),
+}
+
+impl AxolDependency {
+    /// The dependency's line in an `axol.toml`.
+    pub fn to_line(&self) -> String {
+        let fields = match &self.source {
+            AxolDependencySource::Path(path) => format!("path = {}", quote(path)),
+
+            AxolDependencySource::Git { url, reference } => {
+                let (field, value) = match reference {
+                    AxolGitReference::Version(name) => ("version", name),
+                    AxolGitReference::Branch(name) => ("branch", name),
+                    AxolGitReference::Commit(commit) => ("commit", commit),
+                };
+
+                format!("git = {}, {field} = {}", quote(url), quote(value))
+            }
+        };
+
+        format!("{} = {{ {fields} }}", self.name)
+    }
+}
+
+/// The fields of a dependency as they were written, not checked yet.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AxolSourceFields {
+    pub path: Option<String>,
+    pub git: Option<String>,
+    pub version: Option<String>,
+    pub branch: Option<String>,
+    pub commit: Option<String>,
 }
 
 /// Whether `name` can name a dependency: `a-z`, `0-9`, `_` and `-`, starting
@@ -137,19 +168,15 @@ fn end_of_table<'a>(
 }
 
 fn parse_source(fields: Vec<(&str, String)>) -> Result<AxolDependencySource, String> {
-    let mut path = None;
-    let mut git = None;
-    let mut version = None;
-    let mut branch = None;
-    let mut commit = None;
+    let mut source = AxolSourceFields::default();
 
     for (field, value) in fields {
         let slot = match field {
-            "path" => &mut path,
-            "git" => &mut git,
-            "version" => &mut version,
-            "branch" => &mut branch,
-            "commit" => &mut commit,
+            "path" => &mut source.path,
+            "git" => &mut source.git,
+            "version" => &mut source.version,
+            "branch" => &mut source.branch,
+            "commit" => &mut source.commit,
 
             _ => {
                 return Err(format!(
@@ -165,58 +192,75 @@ fn parse_source(fields: Vec<(&str, String)>) -> Result<AxolDependencySource, Str
         *slot = Some(value);
     }
 
-    let url = match (path, git) {
-        (Some(path), None) => {
-            if version.is_some() || branch.is_some() || commit.is_some() {
+    source.into_source()
+}
+
+impl AxolSourceFields {
+    /// Checks the fields and how they are combined.
+    pub fn into_source(self) -> Result<AxolDependencySource, String> {
+        let Self {
+            path,
+            git,
+            version,
+            branch,
+            commit,
+        } = self;
+
+        let url = match (path, git) {
+            (Some(path), None) => {
+                if version.is_some() || branch.is_some() || commit.is_some() {
+                    return Err("'path' can't be combined with other fields".to_string());
+                }
+
+                if path.is_empty() {
+                    return Err("'path' must not be empty".to_string());
+                }
+
+                return Ok(AxolDependencySource::Path(path));
+            }
+
+            (None, Some(url)) => url,
+
+            (Some(_), Some(_)) => {
                 return Err("'path' can't be combined with other fields".to_string());
             }
 
-            if path.is_empty() {
-                return Err("'path' must not be empty".to_string());
+            (None, None) => return Err("needs a 'path' or a 'git' field".to_string()),
+        };
+
+        match check_git_url(&url) {
+            Ok(()) => {}
+            Err(problem) => return Err(problem),
+        }
+
+        let reference = match (version, branch, commit) {
+            (Some(version), None, None) => match check_ref_name("version", &version) {
+                Ok(()) => AxolGitReference::Version(version),
+                Err(problem) => return Err(problem),
+            },
+
+            (None, Some(branch), None) => match check_ref_name("branch", &branch) {
+                Ok(()) => AxolGitReference::Branch(branch),
+                Err(problem) => return Err(problem),
+            },
+
+            (None, None, Some(commit)) => {
+                if commit.len() != 40 || !commit.chars().all(|c| c.is_ascii_hexdigit()) {
+                    return Err("'commit' must have 40 hexadecimal digits".to_string());
+                }
+
+                AxolGitReference::Commit(commit)
             }
 
-            return Ok(AxolDependencySource::Path(path));
-        }
+            _ => {
+                return Err(
+                    "'git' needs exactly one of 'version', 'branch' or 'commit'".to_string()
+                );
+            }
+        };
 
-        (None, Some(url)) => url,
-
-        (Some(_), Some(_)) => {
-            return Err("'path' can't be combined with other fields".to_string());
-        }
-
-        (None, None) => return Err("needs a 'path' or a 'git' field".to_string()),
-    };
-
-    match check_git_url(&url) {
-        Ok(()) => {}
-        Err(problem) => return Err(problem),
+        Ok(AxolDependencySource::Git { url, reference })
     }
-
-    let reference = match (version, branch, commit) {
-        (Some(version), None, None) => match check_ref_name("version", &version) {
-            Ok(()) => AxolGitReference::Version(version),
-            Err(problem) => return Err(problem),
-        },
-
-        (None, Some(branch), None) => match check_ref_name("branch", &branch) {
-            Ok(()) => AxolGitReference::Branch(branch),
-            Err(problem) => return Err(problem),
-        },
-
-        (None, None, Some(commit)) => {
-            if commit.len() != 40 || !commit.chars().all(|c| c.is_ascii_hexdigit()) {
-                return Err("'commit' must have 40 hexadecimal digits".to_string());
-            }
-
-            AxolGitReference::Commit(commit)
-        }
-
-        _ => {
-            return Err("'git' needs exactly one of 'version', 'branch' or 'commit'".to_string());
-        }
-    };
-
-    Ok(AxolDependencySource::Git { url, reference })
 }
 
 /// A tag or branch name, which will be an argument of `git`: it can't look
@@ -235,7 +279,7 @@ fn check_ref_name(field: &str, name: &str) -> Result<(), String> {
 
 /// Checks a repository address. Its errors never show the address, which may
 /// hold a password.
-fn check_git_url(url: &str) -> Result<(), String> {
+pub fn check_git_url(url: &str) -> Result<(), String> {
     let invalid = || {
         Err(
             "'git' must be 'github:owner/repo', 'https://host/repo' or 'ssh://host/repo'"

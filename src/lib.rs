@@ -8,5 +8,6 @@
 pub mod cli;
 pub mod debug;
 pub mod execute;
+pub mod libraries;
 pub mod project;
 pub mod standard;

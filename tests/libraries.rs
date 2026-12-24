@@ -280,7 +280,10 @@ fn library_problems_are_reported() {
             ),
         ),
         ("broken", "library 'broken': invalid '".to_string()),
-        ("git", "git libraries are not supported yet".to_string()),
+        (
+            "git",
+            "library 'git' is not installed: run 'axol install'".to_string(),
+        ),
         (
             "lib/x",
             "a library is imported whole: write \"@lib\"".to_string(),

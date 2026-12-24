@@ -82,7 +82,10 @@ pub fn execute_with_env(
         }
     };
 
-    let packages = AxolPackages::default();
+    let packages = match &package {
+        Some(package) => AxolPackages::new(package),
+        None => AxolPackages::default(),
+    };
 
     let entry_importer = AxolImporter {
         file: entry_path.clone(),
