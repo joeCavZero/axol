@@ -28,6 +28,41 @@ axol run: no axol.toml found in '/home/me' or any folder above it: create a proj
 A project can also be a library that others import: see
 [libraries.md](libraries.md).
 
+## Checking without running
+
+`axol check` looks for errors without running anything: no initializer, no
+`main`, no network.
+
+```text
+axol check            # the project around the current folder: checked 7 files
+axol check prog.fire  # a single file
+```
+
+In a project it checks every `.fire` file in the entry file's folder and in
+`tests/`, next to `axol.toml`, even the ones nothing imports. It skips folders
+whose name starts with `.` and folders with an `axol.toml` of their own. The
+code of the libraries is not checked. A library without a `main.fire` can be
+checked too.
+
+It shows the errors of all the files together, on stderr, and exits with code
+1. It finds:
+
+- syntax errors, names that do not exist and assignments to a `const`;
+- `import("...")` of a file, a std module or a library that is not there, or
+  that the file can't import;
+- an entry file without `func main` (a single file needs one too).
+
+**It is not a guarantee that the program works.** Some errors only show up
+when the code runs, so `axol check` does not see them:
+
+- wrong types, such as `1 + "a"`;
+- calls with the wrong number of arguments;
+- members a module does not have, such as `io:prinln`;
+- imports with a computed path, such as `import("/" .. name)`.
+
+An import right after `try`, as in `try import("@extra") else nil`, is not
+checked either: the program is ready for it to fail.
+
 ## main.fire and mod.fire
 
 Two file names have a role in a project:

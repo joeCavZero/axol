@@ -146,8 +146,21 @@ pub fn format_fire_error_with_env(
     sources: &FireErrorSources,
     env: &FireEnv,
 ) -> String {
+    format_fire_errors_with_env(&[error], sources, env)
+}
+
+/// `format_fire_error_with_env` for the errors of several files, counted
+/// together.
+pub fn format_fire_errors_with_env(
+    errors: &[FireError],
+    sources: &FireErrorSources,
+    env: &FireEnv,
+) -> String {
     let mut reports = Vec::new();
-    collect(&error, &mut Vec::new(), env, &mut reports);
+
+    for error in errors {
+        collect(error, &mut Vec::new(), env, &mut reports);
+    }
 
     let mut unique: Vec<Report> = Vec::new();
 

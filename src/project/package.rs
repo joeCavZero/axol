@@ -66,6 +66,11 @@ impl AxolPackage {
             return Err("the entry file can't be imported".to_string());
         }
 
+        self.check_owner(&file).map(|()| file)
+    }
+
+    /// Whether `file` (canonical) is one of this package's own.
+    pub fn check_owner(&self, file: &Path) -> Result<(), String> {
         if !file.starts_with(&self.dir) {
             return Err(format!(
                 "'{}' is outside the project folder '{}'",
@@ -90,7 +95,7 @@ impl AxolPackage {
                 inner.to_string_lossy()
             )),
 
-            None => Ok(file),
+            None => Ok(()),
         }
     }
 }

@@ -1,6 +1,7 @@
 use std::env;
 use std::path::{Path, PathBuf};
 
+use crate::check::check;
 use crate::debug::error::{format_message, format_warning, stderr_wants_color};
 use crate::execute::*;
 use crate::libraries::{self, AxolAddRequest, AxolReport};
@@ -14,6 +15,11 @@ pub enum AxolCLI {
         file: Option<String>,
         /// Passed to the program as `os:args()`.
         args: Vec<String>,
+    },
+    /// `axol check` checks the project around the current folder, and
+    /// `axol check <file.fire>` a single file, without running anything.
+    Check {
+        file: Option<String>,
     },
     /// `axol new <name>` creates a project; `axol new --lib <name>`, a
     /// library.
@@ -49,6 +55,8 @@ impl AxolCLI {
         match args.next().as_deref() {
             Some("run") => parse_run(args),
 
+            Some("check") => parse_check(args),
+
             Some("new") => parse_new(args),
 
             Some("install") if args.len() == 0 => AxolCLI::Install,
@@ -78,7 +86,7 @@ impl AxolCLI {
             Self::Run { file, args } => {
                 let options = AxolRunOptions { args: args.clone() };
 
-                let target = match run_target(file.as_deref()) {
+                let target = match find_target("run", file.as_deref()) {
                     Ok(target) => target,
 
                     Err(e) => {
@@ -89,6 +97,28 @@ impl AxolCLI {
 
                 match execute(&target, &options) {
                     Ok(()) => 0,
+
+                    Err(e) => {
+                        eprintln!("{e}");
+                        1
+                    }
+                }
+            }
+
+            Self::Check { file } => {
+                match find_target("check", file.as_deref())
+                    .map_err(|e| format_message(&e))
+                    .and_then(|target| check(&target))
+                {
+                    Ok(1) => {
+                        println!("checked 1 file");
+                        0
+                    }
+
+                    Ok(count) => {
+                        println!("checked {count} files");
+                        0
+                    }
 
                     Err(e) => {
                         eprintln!("{e}");
@@ -223,14 +253,14 @@ fn run_command(command: impl FnOnce(&Path) -> Result<AxolReport, String>) -> i32
     }
 }
 
-/// What `axol run` runs: the given `.fire` file, or the project found from
-/// the current folder upwards.
-fn run_target(file: Option<&str>) -> Result<AxolTarget, String> {
+/// What `axol run` and `axol check` (`command`) work on: the given `.fire`
+/// file, or the project found from the current folder upwards.
+fn find_target(command: &str, file: Option<&str>) -> Result<AxolTarget, String> {
     match file {
         Some(file) if file.ends_with(".fire") => Ok(AxolTarget::File(PathBuf::from(file))),
 
         Some(file) => Err(format!(
-            "'{file}' is not a .fire file: to run a project, use 'axol run' inside it"
+            "'{file}' is not a .fire file: to {command} a project, use 'axol {command}' inside it"
         )),
 
         None => {
@@ -273,6 +303,17 @@ fn parse_run(mut args: impl Iterator<Item = String>) -> AxolCLI {
             file: Some(first),
             args: args.collect(),
         },
+    }
+}
+
+/// Parses the arguments after `check`: at most one file.
+fn parse_check(mut args: impl Iterator<Item = String>) -> AxolCLI {
+    match (args.next(), args.next()) {
+        (None, _) => AxolCLI::Check { file: None },
+
+        (Some(file), None) if !file.starts_with('-') => AxolCLI::Check { file: Some(file) },
+
+        _ => AxolCLI::Help,
     }
 }
 
@@ -373,6 +414,13 @@ COMMANDS:
     run <file.fire> [args...]     Run a single file (calls main; std imports
                                   only). Arguments after the file go to the
                                   program, even when they look like flags.
+    check                         Check every file of the project without
+                                  running anything: syntax, unknown names,
+                                  assignments to constants and imports. It
+                                  can't see what only shows up when the
+                                  program runs: types, argument counts and
+                                  members a module does not have
+    check <file.fire>             Check a single file
     install                       Install the libraries of [dependencies] in
                                   .axol/, at the commits of axol.lock, and
                                   remove the ones no longer used
@@ -417,6 +465,19 @@ mod tests {
         assert_eq!(parse(&["run", "a.fire"]), run(Some("a.fire"), &[]));
         assert_eq!(parse(&["run", "--"]), run(None, &[]));
         assert_eq!(parse(&["run", "--", "x", "--y"]), run(None, &["x", "--y"]));
+    }
+
+    #[test]
+    fn parses_check() {
+        assert_eq!(parse(&["check"]), AxolCLI::Check { file: None });
+        assert_eq!(
+            parse(&["check", "a.fire"]),
+            AxolCLI::Check {
+                file: Some("a.fire".into())
+            }
+        );
+        assert_eq!(parse(&["check", "a.fire", "b.fire"]), AxolCLI::Help);
+        assert_eq!(parse(&["check", "--all"]), AxolCLI::Help);
     }
 
     #[test]
@@ -534,7 +595,7 @@ mod tests {
 
     #[test]
     fn a_file_must_end_in_fire() {
-        let error = run_target(Some("prog")).unwrap_err();
+        let error = find_target("run", Some("prog")).unwrap_err();
         assert!(error.contains("is not a .fire file"), "{error}");
     }
 }

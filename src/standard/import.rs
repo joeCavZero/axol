@@ -132,25 +132,59 @@ fn import(
         None => return Err(fail("import() expected a string path")),
     };
 
-    let target = match resolve_import(&path, importer, &imports.packages) {
-        Ok(target) => target,
-        Err(problem) => return Err(fail(format!("import(\"{path}\") failed: {problem}"))),
-    };
-
-    match target {
-        AxolImportTarget::Std(name) => match imports.std_registry.get(&name) {
+    match find_import(&path, importer, imports) {
+        Ok(AxolImportTarget::Std(name)) => match imports.std_registry.get(&name) {
             Some(std_unit) => {
                 let module_ptr = std_unit.create_module_heap(ctx.env_mut());
 
                 Ok(FireBinded::Immutable(FireCell::Reference(module_ptr)))
             }
 
-            None => Err(fail(format!("module '{name}' not found"))),
+            None => Err(std_module_not_found(&name)),
         },
 
-        AxolImportTarget::Local { file, package } => {
+        Ok(AxolImportTarget::Local { file, package }) => {
             import_local_module(ctx, &file, package, imports)
         }
+
+        Err(e) => Err(e),
+    }
+}
+
+/// What `import(path)` written in `importer` would load, or its error.
+/// Nothing is loaded.
+pub fn find_import(
+    path: &str,
+    importer: &AxolImporter,
+    imports: &AxolImports,
+) -> Result<AxolImportTarget, FireError> {
+    match resolve_import(path, importer, &imports.packages) {
+        Ok(AxolImportTarget::Std(name)) if !imports.std_registry.contains_key(&name) => {
+            Err(std_module_not_found(&name))
+        }
+
+        Ok(target) => Ok(target),
+        Err(problem) => Err(fail(format!("import(\"{path}\") failed: {problem}"))),
+    }
+}
+
+fn std_module_not_found(name: &str) -> FireError {
+    fail(format!("module '{name}' not found"))
+}
+
+/// Loads the source of the file `importer`, with its own `import`, without
+/// running its init.
+pub fn load_file(
+    fire: &mut FireEnv,
+    imports: &Rc<AxolImports>,
+    importer: AxolImporter,
+    source: &str,
+) -> Result<FireUnit, FireError> {
+    let source_id = imports.error_sources.get_or_insert_path(&importer.file);
+
+    match prelude_for(fire, imports, importer) {
+        Ok(prelude) => fire.load_program_from_source_using(source, &prelude, source_id),
+        Err(e) => Err(e),
     }
 }
 
@@ -396,22 +430,12 @@ fn import_local_module(
         }
     };
 
-    let source_id = imports.error_sources.get_or_insert_path(path);
-
     let importer = AxolImporter {
         file: path.to_path_buf(),
         package: Some(package),
     };
 
-    let prelude = match prelude_for(ctx.env_mut(), imports, importer) {
-        Ok(prelude) => prelude,
-        Err(e) => return Err(e),
-    };
-
-    let imported_unit = match ctx
-        .env_mut()
-        .load_program_from_source_using(&source, &prelude, source_id)
-    {
+    let imported_unit = match load_file(ctx.env_mut(), imports, importer, &source) {
         Ok(unit) => unit,
         Err(e) => return Err(e),
     };

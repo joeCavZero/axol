@@ -5,6 +5,7 @@
 // Errors are handled with explicit `match` instead of `?` / `.ok()`.
 #![allow(clippy::question_mark, clippy::manual_ok_err)]
 
+pub mod check;
 pub mod cli;
 pub mod debug;
 pub mod execute;

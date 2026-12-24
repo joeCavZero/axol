@@ -8,7 +8,7 @@ use fire::prelude::*;
 
 use crate::debug::error::{FireErrorSources, format_fire_error_with_env, format_message};
 use crate::project::{AxolPackage, AxolPackages, AxolProject, MODULE_FILE};
-use crate::standard::import::{self, AxolImporter, AxolImports};
+use crate::standard::import::{AxolImporter, AxolImports, load_file};
 use crate::standard::standard;
 
 /// What `axol run` runs. Either way the entry file only holds declarations:
@@ -31,31 +31,22 @@ pub struct AxolRunOptions {
     pub args: Vec<String>,
 }
 
-/// Loads and runs a project or a single file. Every error comes back
-/// already formatted, ready to be printed to stderr.
-pub fn execute(target: &AxolTarget, options: &AxolRunOptions) -> Result<(), String> {
-    execute_with_env(FireEnv::new(), target, options)
+/// What files need to be loaded: the std, the libraries and `import`.
+pub struct AxolEnvironment {
+    pub fire: FireEnv,
+    pub imports: Rc<AxolImports>,
+
+    /// The project; `None` for a single file.
+    pub package: Option<Rc<AxolPackage>>,
 }
 
-/// `execute` on a given environment, for example one with another garbage
-/// collector interval.
-pub fn execute_with_env(
+/// Prepares `fire` to load the files of a project (`package`) or a single
+/// file. An error comes back already formatted.
+pub fn prepare(
     mut fire: FireEnv,
-    target: &AxolTarget,
+    package: Option<AxolPackage>,
     options: &AxolRunOptions,
-) -> Result<(), String> {
-    let (entry_path, package) = match target {
-        AxolTarget::Project(project) => match project_entry(project) {
-            Ok((entry_path, package)) => (entry_path, Some(package)),
-            Err(e) => return Err(format_message(&e)),
-        },
-
-        AxolTarget::File(file) => match single_file_entry(file) {
-            Ok(entry_path) => (entry_path, None),
-            Err(e) => return Err(format_message(&e)),
-        },
-    };
-
+) -> Result<AxolEnvironment, String> {
     // Paths in errors are relative to the project root, or to the current
     // folder for a single file.
     let base = match &package {
@@ -68,7 +59,6 @@ pub fn execute_with_env(
 
     let mut base_unit = FireUnit::library();
     let error_sources = FireErrorSources::new();
-    error_sources.insert_path(0, &entry_path);
 
     if let Some(base) = &base {
         error_sources.set_base(base);
@@ -87,26 +77,59 @@ pub fn execute_with_env(
         None => AxolPackages::default(),
     };
 
-    let entry_importer = AxolImporter {
-        file: entry_path.clone(),
-        package: package.map(|package| packages.insert(package)),
-    };
+    let package = package.map(|package| packages.insert(package));
 
     let imports = Rc::new(AxolImports {
         base: base_unit,
         std_registry,
         cache: RefCell::new(HashMap::new()),
-        error_sources: error_sources.clone(),
+        error_sources,
         packages,
     });
 
-    let prelude = match import::prelude_for(&mut fire, &imports, entry_importer) {
-        Ok(prelude) => prelude,
+    Ok(AxolEnvironment {
+        fire,
+        imports,
+        package,
+    })
+}
 
-        Err(e) => {
-            return Err(format_fire_error_with_env(e, &error_sources, &fire));
-        }
+/// Loads and runs a project or a single file. Every error comes back
+/// already formatted, ready to be printed to stderr.
+pub fn execute(target: &AxolTarget, options: &AxolRunOptions) -> Result<(), String> {
+    execute_with_env(FireEnv::new(), target, options)
+}
+
+/// `execute` on a given environment, for example one with another garbage
+/// collector interval.
+pub fn execute_with_env(
+    fire: FireEnv,
+    target: &AxolTarget,
+    options: &AxolRunOptions,
+) -> Result<(), String> {
+    let (entry_path, package) = match target {
+        AxolTarget::Project(project) => match project_entry(project) {
+            Ok((entry_path, package)) => (entry_path, Some(package)),
+            Err(e) => return Err(format_message(&e)),
+        },
+
+        AxolTarget::File(file) => match single_file_entry(file) {
+            Ok(entry_path) => (entry_path, None),
+            Err(e) => return Err(format_message(&e)),
+        },
     };
+
+    let AxolEnvironment {
+        mut fire,
+        imports,
+        package,
+    } = match prepare(fire, package, options) {
+        Ok(environment) => environment,
+        Err(e) => return Err(e),
+    };
+
+    let error_sources = &imports.error_sources;
+    let entry_id = error_sources.get_or_insert_path(&entry_path);
 
     let source = match fs::read_to_string(&entry_path) {
         Ok(source) => source,
@@ -114,16 +137,21 @@ pub fn execute_with_env(
         Err(e) => {
             return Err(format_message(&format!(
                 "failed to read '{}': {e}",
-                error_sources.display_path(0)
+                error_sources.display_path(entry_id)
             )));
         }
     };
 
-    let unit = match fire.load_program_from_source_using(&source, &prelude, 0) {
+    let entry = AxolImporter {
+        file: entry_path,
+        package,
+    };
+
+    let unit = match load_file(&mut fire, &imports, entry, &source) {
         Ok(unit) => unit,
 
         Err(e) => {
-            return Err(format_fire_error_with_env(e, &error_sources, &fire));
+            return Err(format_fire_error_with_env(e, error_sources, &fire));
         }
     };
 
@@ -131,7 +159,7 @@ pub fn execute_with_env(
         Ok(init) => init,
 
         Err(e) => {
-            return Err(format_fire_error_with_env(e, &error_sources, &fire));
+            return Err(format_fire_error_with_env(e, error_sources, &fire));
         }
     };
 
@@ -139,26 +167,26 @@ pub fn execute_with_env(
         Ok(_) => {}
 
         Err(e) => {
-            return Err(format_fire_error_with_env(e, &error_sources, &fire));
+            return Err(format_fire_error_with_env(e, error_sources, &fire));
         }
     }
 
     if !declares_main(&fire, &unit) {
         return Err(format_message(&format!(
             "'{}' must declare func main",
-            error_sources.display_path(0)
+            error_sources.display_path(entry_id)
         )));
     }
 
     match fire.run_global_function("main", &unit, Vec::new()) {
         Ok(_) => Ok(()),
 
-        Err(e) => Err(format_fire_error_with_env(e, &error_sources, &fire)),
+        Err(e) => Err(format_fire_error_with_env(e, error_sources, &fire)),
     }
 }
 
 /// Whether the entry declares a global `main`.
-fn declares_main(fire: &FireEnv, unit: &FireUnit) -> bool {
+pub fn declares_main(fire: &FireEnv, unit: &FireUnit) -> bool {
     unit.globals()
         .iter()
         .any(|(name, _)| fire.get_pooled_name(*name).map(String::as_str) == Some("main"))
@@ -182,10 +210,7 @@ fn project_entry(project: &AxolProject) -> Result<(PathBuf, AxolPackage), String
             ));
         }
 
-        return Err(format!(
-            "project '{}': entry file not found: '{shown}'",
-            project.manifest.name
-        ));
+        return Err(missing_entry(project));
     }
 
     match AxolPackage::new(project) {
@@ -194,8 +219,17 @@ fn project_entry(project: &AxolProject) -> Result<(PathBuf, AxolPackage), String
     }
 }
 
+/// The error of a project without its entry file.
+pub fn missing_entry(project: &AxolProject) -> String {
+    format!(
+        "project '{}': entry file not found: '{}'",
+        project.manifest.name,
+        project.entry_file().to_string_lossy()
+    )
+}
+
 /// The canonical path of a single `.fire` file to run.
-fn single_file_entry(file: &Path) -> Result<PathBuf, String> {
+pub fn single_file_entry(file: &Path) -> Result<PathBuf, String> {
     let shown = file.to_string_lossy();
 
     let entry_path = match fs::canonicalize(file) {
