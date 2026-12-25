@@ -78,12 +78,12 @@ The usual reason is a producer that ended without calling `close()`, also becaus
 it failed: an error in a thread is only seen by who
 [joins it](threads.md#when-a-thread-fails).
 
-Inside a function called by a method, such as `v.transform(f)`, or by `__string`,
+Inside a function called by a method, such as `v.maps(f)`, or by `__string`,
 no other thread runs. There `receive()` works if there is an item, or if the
 channel is closed, and otherwise is an error, as `join()` is:
 
 ```text
-channels:Channel.receive() can't wait inside a function called by a method, such as v.transform(f): no other thread runs until the method returns
+channels:Channel.receive() can't wait inside a function called by a method, such as v.maps(f): no other thread runs until the method returns
 ```
 
 While the globals of an imported module get their values, only the threads that

@@ -1313,7 +1313,7 @@ fn a_repeated_call_is_shown_once_with_its_count() {
     assert_eq!(
         trace(
             "error-recursion-method",
-            "func f(n) {\n    if n == 0 { throw(\"end\"); }\n    [n - 1].transform(f);\n}\nfunc main() { f(3); }\n",
+            "func f(n) {\n    if n == 0 { throw(\"end\"); }\n    [n - 1].maps(f);\n}\nfunc main() { f(3); }\n",
         ),
         "      in f at main.fire:2:17\n      in f at main.fire:3:5 (3 times)\n      in main at main.fire:5:15\n"
     );

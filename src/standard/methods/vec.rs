@@ -35,10 +35,10 @@ pub const METHODS: [AxolMethod; 30] = [
     ("sum", sum),
     ("min", min),
     ("max", max),
-    ("transform", transform),
+    ("maps", maps),
     ("filter", filter),
     ("reduce", reduce),
-    ("some", some),
+    ("anys", anys),
     ("all", all),
     ("find", find),
     ("freeze", freeze),
@@ -656,9 +656,9 @@ fn items_and_callback(
     }
 }
 
-/// `v.transform(f, extras...)`: what `f(item, extras...)` returns for each item.
-fn transform(ctx: &mut FireNativeFunctionCallContext) -> Result<FireBindedCell, FireError> {
-    let (items, callback) = match items_and_callback(ctx, "transform") {
+/// `v.maps(f, extras...)`: what `f(item, extras...)` returns for each item.
+fn maps(ctx: &mut FireNativeFunctionCallContext) -> Result<FireBindedCell, FireError> {
+    let (items, callback) = match items_and_callback(ctx, "maps") {
         Ok(found) => found,
         Err(e) => return Err(e),
     };
@@ -761,8 +761,8 @@ fn find_result(
     })
 }
 
-fn some(ctx: &mut FireNativeFunctionCallContext) -> Result<FireBindedCell, FireError> {
-    match find_result(ctx, "some", true) {
+fn anys(ctx: &mut FireNativeFunctionCallContext) -> Result<FireBindedCell, FireError> {
+    match find_result(ctx, "anys", true) {
         Ok(found) => Ok(bool_cell(found.is_some())),
         Err(e) => Err(e),
     }

@@ -74,7 +74,7 @@ Point:{x = 1, y = 2} == Point:{x = 1, y = 2};   // true
   matched.
 - **`contains` and `index_of` do not use it**: they keep comparing objects by
   identity. To search with `__equal`, write
-  `v.some(func(item, x) { return item == x; }, wanted)`.
+  `v.anys(func(item, x) { return item == x; }, wanted)`.
 - An `__equal` that compares other objects with `==`, which compare others, and
   so on, can go 100 levels deep: see
   [Recursion](std/README.md#recursion).

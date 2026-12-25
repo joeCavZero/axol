@@ -136,9 +136,9 @@ fn goes_through_every_kind_of_call() {
         "io:println(P:{x = 1})",
     );
     assert_goes_through(
-        "transform",
+        "maps",
         "func f(x) { if x == 2 { throw(\"boom\"); } return x; }",
-        "[1, 2, 3].transform(f)",
+        "[1, 2, 3].maps(f)",
     );
 }
 

@@ -56,7 +56,7 @@ const CORES = ["azul", "verde"].freeze();   // neither can change
   included.
 - It is deep: the vectors, maps and objects inside are frozen too. It does not
   enter types, modules, functions or threads. Nothing unfreezes a value.
-- `copy()`, `slice()`, `concat()`, `transform()` and `filter()` of a frozen vector
+- `copy()`, `slice()`, `concat()`, `maps()` and `filter()` of a frozen vector
   (and `copy()` of a frozen map) give a new container that is **not** frozen.
   The items inside it are the same ones, so frozen items stay frozen.
 - Strings never change: `freeze()` returns the string and `is_frozen()` is
@@ -89,10 +89,10 @@ error, even for a `var`): see [projects.md](projects.md#visibility).
 | `index_of(x)`        | no          | the index of the first `x`, or `nil`                         |
 | `sum()`              | no          | the total; `0` if `v` is empty                               |
 | `min()`, `max()`     | no          | the number, or `nil` if `v` is empty                         |
-| `transform(f)`       | no          | a new vector with what `f` returns for each item             |
+| `maps(f)`            | no          | a new vector with what `f` returns for each item             |
 | `filter(f)`          | no          | a new vector with the items for which `f` is `true`          |
 | `reduce(initial, f)` | no          | the last result of `f(accumulated, item)`                    |
-| `some(f)`, `all(f)`  | no          | `bool`; they stop at the first item that decides             |
+| `anys(f)`, `all(f)`  | no          | `bool`; they stop at the first item that decides             |
 | `find(f)`            | no          | the first item for which `f` is `true`, or `nil`             |
 | `freeze()`           | freezes     | `v`                                                          |
 | `is_frozen()`        | no          | `bool`                                                       |
@@ -108,7 +108,7 @@ error, even for a `var`): see [projects.md](projects.md#visibility).
 
 ### Methods that take a function
 
-`transform`, `filter`, `reduce`, `some`, `all`, `find` and `sort_by` pass any extra
+`maps`, `filter`, `reduce`, `anys`, `all`, `find` and `sort_by` pass any extra
 argument on to every call, after their own:
 
 ```fire
@@ -123,7 +123,7 @@ v.sort_by(func(a, b, desc) {                                 // f(a, b, extras..
 - `sort_by(f)`: `f(a, b)` returns `true` if `a` comes before `b`. The sort is
   stable. With an `f` that contradicts itself the order is unspecified, but no
   item is lost.
-- `some`, `all`, `filter`, `find` and `sort_by` need `f` to return a `bool`.
+- `anys`, `all`, `filter`, `find` and `sort_by` need `f` to return a `bool`.
 - `f` can be a Fire function, a native one (`strings:from`) or a type with a
   constructor.
 - They walk a copy of the items made when the method is called, so `f` can

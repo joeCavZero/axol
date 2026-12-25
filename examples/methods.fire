@@ -29,8 +29,8 @@ func main() {
     // Extra arguments go on to every call.
     io:println("filter, min 3:", v.filter(func(x, min) { return x >= min; }, 3));
     io:println("reduce:", v.reduce(0, func(total, x) { return total + x; }));
-    io:println("transform:", v.transform(double));
-    io:println("some:", v.some(func(x) { return x > 3; }));
+    io:println("maps:", v.maps(double));
+    io:println("anys:", v.anys(func(x) { return x > 3; }));
 
     const words = ["pear", "fig", "banana"];
     words.sort_by(func(a, b) { return a.len() < b.len(); });

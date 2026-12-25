@@ -474,7 +474,7 @@ fn join(ctx: &mut FireNativeFunctionCallContext) -> Result<FireBindedCell, FireE
 pub fn expect_can_wait(ctx: &FireNativeFunctionCallContext, name: &str) -> Result<(), FireError> {
     match thread_ref(ctx, ctx.thread()) {
         Ok(thread) if !thread.native_call_floors.is_empty() => Err(fail(format!(
-            "{name}() can't wait inside a function called by a method, such as v.transform(f): no other thread runs until the method returns"
+            "{name}() can't wait inside a function called by a method, such as v.maps(f): no other thread runs until the method returns"
         ))),
 
         Ok(_) => Ok(()),

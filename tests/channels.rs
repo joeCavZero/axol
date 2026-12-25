@@ -246,24 +246,24 @@ fn a_sleeping_thread_is_not_a_deadlock() {
 
 #[test]
 fn receive_can_not_wait_inside_a_native_call() {
-    let expected = "channels:Channel.receive() can't wait inside a function called by a method, such as v.transform(f): no other thread runs until the method returns";
+    let expected = "channels:Channel.receive() can't wait inside a function called by a method, such as v.maps(f): no other thread runs until the method returns";
 
     fails(
-        "channels-transform",
+        "channels-maps",
         "func produce(c) { threads:sleep(1000); c.send(1); }",
-        "const c = channels:new(); threads:spawn(produce, c); [c].transform(func(c) { return c.receive(); });",
+        "const c = channels:new(); threads:spawn(produce, c); [c].maps(func(c) { return c.receive(); });",
         expected,
     );
 
     // Without having to wait, it works.
     let out = ok(
-        "channels-transform-ready",
+        "channels-maps-ready",
         "",
         r#"
         const c = channels:new();
         c.send(1);
         c.close();
-        io:println([c, c].transform(func(c) { return c.receive(); }));
+        io:println([c, c].maps(func(c) { return c.receive(); }));
         "#,
     );
 
@@ -308,7 +308,7 @@ fn errors() {
 }
 
 /// `send` wakes one thread. If that one does not get to run, another has to take
-/// the item. No thread runs between the two inside `transform`.
+/// the item. No thread runs between the two inside `maps`.
 #[test]
 fn an_item_is_not_lost_with_the_thread_it_woke() {
     for stop in ["cancel", "pause"] {
@@ -335,7 +335,7 @@ func send_and_stop(t, c, all) {{
         const all = [threads:spawn(consume, c), threads:spawn(consume, c)];
         while all[0].state() != "waiting" || all[1].state() != "waiting" { threads:yield(); }
 
-        const stopped = [nil].transform(send_and_stop, c, all)[0];
+        const stopped = [nil].maps(send_and_stop, c, all)[0];
         io:println(stopped >= 0, all[1 - stopped].join());
         "#,
         );

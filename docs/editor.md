@@ -198,7 +198,7 @@ In a comment, in any other string, and where a new name goes (after `var`, `func
   once: the one that would be used.
 - The whole word at the cursor is replaced, not only what is before it.
 - A function is written without its `()`, since it may be a value too:
-  `v.transform(double)`. Its parameters are shown next to it.
+  `v.maps(double)`. Its parameters are shown next to it.
 - `/...` files are only there if this one can import them: not the entry file, nor
   the private files of another folder. They are looked for on the disk, so one that
   was not saved yet is not there.

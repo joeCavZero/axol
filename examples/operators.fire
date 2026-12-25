@@ -54,5 +54,5 @@ func main() {
 
     var versions = [Version(2, 0), Version(1, 9), Version(1, 2)];
     versions.sort_by(func(a, b) { return a < b; });
-    io:println(versions.transform(func(v) { return v.minor; }));
+    io:println(versions.maps(func(v) { return v.minor; }));
 }

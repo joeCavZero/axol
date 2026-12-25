@@ -240,7 +240,7 @@ fn deque_grows_and_keeps_the_order() {
         }
 
         if d.len() != expected.len() { throw("len"); }
-        if d.values().transform(strings:from).join(",") != expected.transform(strings:from).join(",") { throw("values"); }
+        if d.values().maps(strings:from).join(",") != expected.maps(strings:from).join(",") { throw("values"); }
         io:println(d.len(), d.front(), d.back());
 
         while !d.is_empty() { d.pop_front(); }

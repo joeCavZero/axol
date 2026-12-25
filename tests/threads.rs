@@ -197,8 +197,8 @@ fn join_where_it_can_not_wait_is_an_error() {
     assert_program_fails(
         "threads-join-callback",
         declarations,
-        "[threads:spawn(slow)].transform(wait_for);",
-        "error: join() can't wait inside a function called by a method, such as v.transform(f)",
+        "[threads:spawn(slow)].maps(wait_for);",
+        "error: join() can't wait inside a function called by a method, such as v.maps(f)",
     );
     // It has nothing to wait for once the thread is done, and the failure
     // does not disturb the thread that called it.
@@ -206,9 +206,9 @@ fn join_where_it_can_not_wait_is_an_error() {
         "threads-join-callback-done",
         declarations,
         r#"var t = threads:spawn(slow);
-io:println(try [t].transform(wait_for) else "error");
+io:println(try [t].maps(wait_for) else "error");
 io:println(t.join());
-io:println([t].transform(wait_for));"#,
+io:println([t].maps(wait_for));"#,
         "error\n4\n[4]\n",
     );
 }

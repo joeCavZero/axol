@@ -96,7 +96,7 @@ fn decode_gives_the_type_of_fire() {
         io:println(bytes:decode(v, "i16", "le") is int, bytes:decode(v, "u8", "le") is byte);
         io:println(bytes:decode(v, "u16", "le") is uint, bytes:decode(v, "f32", "le") is f32);
         io:println(bytes:decode(v, "f64", "le") is f64, bytes:encode(1, "i8", "be")[0] is byte);
-        io:println(["i8", "u8", "i16", "u16", "i32", "u32", "f32", "i64", "u64", "f64"].transform(bytes:size));
+        io:println(["i8", "u8", "i16", "u16", "i32", "u32", "f32", "i64", "u64", "f64"].maps(bytes:size));
         "#,
     );
 

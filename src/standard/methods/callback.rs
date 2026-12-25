@@ -1,4 +1,4 @@
-//! What the methods that take a function (`v.transform(f)`) share: calling it, and
+//! What the methods that take a function (`v.maps(f)`) share: calling it, and
 //! protecting the values they hold in the meantime.
 
 use fire::prelude::*;

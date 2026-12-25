@@ -81,7 +81,7 @@ type Vec {
     /// A new vector with what `f(item)` gives for each item.
     ///
     /// `extras` go to every call of `f`, after its own arguments.
-    func transform(self, f: func|type, extras...: any) -> vec {}
+    func maps(self, f: func|type, extras...: any) -> vec {}
 
     /// A new vector with the items for which `f(item)` is `true`.
     ///
@@ -97,7 +97,7 @@ type Vec {
     /// Whether `f(item)` is `true` for at least one item.
     ///
     /// `extras` go to every call of `f`, after its own arguments.
-    func some(self, f: func|type, extras...: any) -> bool {}
+    func anys(self, f: func|type, extras...: any) -> bool {}
 
     /// Whether `f(item)` is `true` for all the items.
     ///

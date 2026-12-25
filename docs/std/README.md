@@ -99,7 +99,7 @@ error: negative age
 ```
 
 It is an error like any other: it goes up through every call, including
-constructors, methods such as `v.transform(f)` and imported modules, until a
+constructors, methods such as `v.maps(f)` and imported modules, until a
 `try` catches it. In a thread, it comes out
 of [`t.join()` and `t.get()`](threads.md#when-a-thread-fails). `try ... else` does
 not give the value that was thrown.
@@ -139,7 +139,7 @@ above, which a `try` catches like any other.
 
 The limit is 100 for calls that go through Axol itself, all of them together:
 `__new` in `T(...)`, `__string` when a value is printed, `__equal` in `==` and
-`!=`, and the function given to a method such as `v.transform(f)`.
+`!=`, and the function given to a method such as `v.maps(f)`.
 
 Printing a value with more than 100 vectors, maps, objects or modules one
 inside the other writes `...` in place of what is deeper.

@@ -2166,7 +2166,7 @@ fn completes_types() {
         "func g() -> ‸ {}",
         "var a: vec[‸",
         "var a: map[int -> ‸];",
-        "func g() { v.transform(func(x) -> ‸",
+        "func g() { v.maps(func(x) -> ‸",
         "func g(x) { var y = x as ‸; }",
         "func g() { for each v: ‸ in [1] {} }",
         "mod m { var x: ‸\n}",

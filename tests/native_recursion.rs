@@ -22,7 +22,7 @@ fn assert_overflows(name: &str, declarations: &str) {
     let out = run_ok(
         name,
         &format!(
-            "{IMPORTS}{declarations}\nfunc nested(x) {{ if x == 0 {{ return 0; }} return [x - 1].transform(nested)[0]; }}\nfunc main() {{\n    for (var i = 0; i < 3; i += 1) {{ io:println(try run() else \"caught\"); }}\n    io:println(nested(99));\n}}\n"
+            "{IMPORTS}{declarations}\nfunc nested(x) {{ if x == 0 {{ return 0; }} return [x - 1].maps(nested)[0]; }}\nfunc main() {{\n    for (var i = 0; i < 3; i += 1) {{ io:println(try run() else \"caught\"); }}\n    io:println(nested(99));\n}}\n"
         ),
     );
     assert_eq!(out, "caught\ncaught\ncaught\n0\n");
@@ -46,7 +46,7 @@ fn a_string_method_that_prints_itself() {
 
 #[test]
 fn methods_that_take_a_function() {
-    for call in ["transform(f)", "all(f)", "sort_by(f)", "reduce(0, f)"] {
+    for call in ["maps(f)", "all(f)", "sort_by(f)", "reduce(0, f)"] {
         assert_overflows(
             "native-callback",
             &format!("func f(x) {{ return [1, 2].{call}; }}\nfunc run() {{ return f(1); }}"),
@@ -62,7 +62,7 @@ fn a_mix_of_all_of_them() {
         r#"
 type P {
     var x;
-    func __new(x) { return P:{x = [x].transform(func(y) { return P:{x = y} != P:{x = y}; })}; }
+    func __new(x) { return P:{x = [x].maps(func(y) { return P:{x = y} != P:{x = y}; })}; }
     func __equal(self, other) { return strings:from([self]) == ""; }
     func __string(self) { return strings:from({"a" = P(self.x)}); }
 }
@@ -77,7 +77,7 @@ func run() { return P(1); }
 fn many_fire_calls_between_the_native_ones() {
     assert_overflows(
         "native-positions",
-        "func f(n) {\n    if n > 0 { return f(n - 1); }\n    return [1].transform(func(x) { return f(80); });\n}\nfunc run() { return f(1); }",
+        "func f(n) {\n    if n > 0 { return f(n - 1); }\n    return [1].maps(func(x) { return f(80); });\n}\nfunc run() { return f(1); }",
     );
 }
 

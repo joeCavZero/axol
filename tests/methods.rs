@@ -233,16 +233,13 @@ fn vec_functions() {
         "vec-functions",
         "func big(x) { return x > 1; }\nfunc double(x) { return x * 2; }\nconst v = [1, 2, 3];\nconst none = [];",
         &[
-            (
-                "v.transform(double), none.transform(double)",
-                "[2, 4, 6] []",
-            ),
+            ("v.maps(double), none.maps(double)", "[2, 4, 6] []"),
             ("v.filter(big), none.filter(big)", "[2, 3] []"),
             (
                 "v.reduce(10, func(a, x) { return a + x; }), none.reduce(10, big)",
                 "16 10",
             ),
-            ("v.some(big), none.some(big)", "true false"),
+            ("v.anys(big), none.anys(big)", "true false"),
             ("v.all(big), none.all(big)", "false true"),
             ("v.find(big), none.find(big), [1].find(big)", "2 nil nil"),
             ("v", "[1, 2, 3]"),
@@ -258,14 +255,14 @@ fn extra_arguments_follow_the_items() {
         &[
             ("v.filter(func(x, min) { return x > min; }, 1)", "[2, 3]"),
             (
-                "v.transform(func(x, a, b) { return x * a + b; }, 10, 5)",
+                "v.maps(func(x, a, b) { return x * a + b; }, 10, 5)",
                 "[15, 25, 35]",
             ),
             (
                 "v.reduce(0, func(acc, x, k) { return acc + x * k; }, 2)",
                 "12",
             ),
-            ("v.some(func(x, y) { return x == y; }, 3)", "true"),
+            ("v.anys(func(x, y) { return x == y; }, 3)", "true"),
             ("v.all(func(x, y) { return x < y; }, 3)", "false"),
             ("v.find(func(x, y) { return x > y; }, 1)", "2"),
             (
@@ -291,8 +288,8 @@ fn methods_take_native_functions_and_types() {
         "vec-callables",
         "import(\"strings\") as strings;\ntype P { var x: int; func __new(x) { return P:{x = x}; } }\nconst v = [1, 2];",
         &[
-            ("v.transform(strings:from)", "[\"1\", \"2\"]"),
-            ("v.transform(P)", "[object {x = 1}, object {x = 2}]"),
+            ("v.maps(strings:from)", "[\"1\", \"2\"]"),
+            ("v.maps(P)", "[object {x = 1}, object {x = 2}]"),
         ],
     );
 }
@@ -301,7 +298,7 @@ fn methods_take_native_functions_and_types() {
 fn functions_must_return_a_bool() {
     for call in [
         "v.filter(f)",
-        "v.some(f)",
+        "v.anys(f)",
         "v.all(f)",
         "v.find(f)",
         "v.sort_by(f)",
@@ -403,17 +400,17 @@ func boom_late(a, b) { if a == 1 | b == 1 { return [][0]; } return a < b; }
 func main() {
     const v = [3, 2, 1];
 
-    io:println(try v.transform(boom) else "transform");
+    io:println(try v.maps(boom) else "maps");
     io:println(try v.filter(boom) else "filter");
     io:println(try v.reduce(0, boom) else "reduce");
-    io:println(try v.some(boom) else "some");
+    io:println(try v.anys(boom) else "anys");
     io:println(try v.all(boom) else "all");
     io:println(try v.find(boom) else "find");
     io:println(try v.sort_by(boom_late) else "sort_by");
     io:println(v);
 
     // The function's own `try` still works.
-    io:println(v.transform(func(x) { return try boom(x) else x; }));
+    io:println(v.maps(func(x) { return try boom(x) else x; }));
 
     v.filter(boom);
 }
@@ -424,7 +421,7 @@ func main() {
     assert_failure(&output);
     assert_eq!(
         stdout(&output),
-        "transform\nfilter\nreduce\nsome\nall\nfind\nsort_by\n[3, 2, 1]\n[3, 2, 1]\n"
+        "maps\nfilter\nreduce\nanys\nall\nfind\nsort_by\n[3, 2, 1]\n[3, 2, 1]\n"
     );
     assert_stderr_contains(&output, "error: index out of bounds\n");
     assert_stderr_contains(&output, "in boom at");
@@ -437,7 +434,7 @@ fn the_function_can_change_or_freeze_the_vector() {
         "callback-changes",
         r#"
         var v = [1, 2, 3];
-        io:println(v.transform(func(x, v) { v.clear(); return x; }, v), v);
+        io:println(v.maps(func(x, v) { v.clear(); return x; }, v), v);
 
         v = [1, 2];
         io:println(v.filter(func(x, v) { v.push(x); return true; }, v), v);
@@ -525,7 +522,7 @@ func main() {
     var n = [0];
 
     var v = fresh();
-    var mapped = v.transform(func(x, v, n) { v.clear(); load(n[0]); n[0]++; return x .. "!"; }, v, n);
+    var mapped = v.maps(func(x, v, n) { v.clear(); load(n[0]); n[0]++; return x .. "!"; }, v, n);
     check(mapped.join(",") == "ax!,bx!,cx!");
 
     v = fresh();
@@ -633,8 +630,8 @@ fn vec_arguments_are_checked() {
             ("[1].min(1);", "min() takes no arguments"),
             ("[1].max(1);", "max() takes no arguments"),
             (
-                "[].transform(3);",
-                "transform() expected a function as argument 1, got int",
+                "[].maps(3);",
+                "maps() expected a function as argument 1, got int",
             ),
             (
                 "[].filter(nil);",
@@ -649,8 +646,8 @@ fn vec_arguments_are_checked() {
                 "reduce() expected a function as argument 2, got int",
             ),
             (
-                "[].some(1);",
-                "some() expected a function as argument 1, got int",
+                "[].anys(1);",
+                "anys() expected a function as argument 1, got int",
             ),
             (
                 "[].all(1);",
@@ -1073,7 +1070,7 @@ fn new_containers_from_frozen_ones_are_not_frozen() {
         const v = [[1], [2]].freeze();
         const same = func(x) { return x; };
 
-        for each c in [v.copy(), v.slice(0, 2), v.concat([]), v.transform(same), v.filter(func(x) { return true; })] {
+        for each c in [v.copy(), v.slice(0, 2), v.concat([]), v.maps(same), v.filter(func(x) { return true; })] {
             c.push(0);
             io:println(c.is_frozen(), c.len(), c[0].is_frozen(), try c[0].push(9) else "frozen");
         }

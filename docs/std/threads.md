@@ -64,7 +64,7 @@ var v = try t.join() else 0;   // 0 if t failed
 - It can be called again, by any thread: the answer is the same.
 - A cancelled thread has no value: `join()` returns `nil`.
 - A thread that joins itself is an error.
-- Inside a function called by a method, such as `v.transform(f)`, no other
+- Inside a function called by a method, such as `v.maps(f)`, no other
   thread runs, so `join()` is an error if the thread is not done yet.
 - Two threads that join each other, or a join of a thread that stays paused,
   wait forever. Only when one of the threads waits for a channel does the program

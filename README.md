@@ -111,7 +111,7 @@ func double(n: int) -> int { return n * 2; }
 func main() {
     io:println(Point(1, 2) + Point(3, 4));              // (4, 6)
 
-    io:println([1, 2, 3].transform(double));            // [2, 4, 6]
+    io:println([1, 2, 3].maps(double));                 // [2, 4, 6]
     io:println(collections:set([1, 2, 2]).len());       // 2
 
     const age = try check_age(-1) else 0;               // the error becomes 0
