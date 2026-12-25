@@ -1,0 +1,131 @@
+//! Mathematics. The functions of `f32` and `f64` take no integers, and those
+//! with two numbers need both of the same type.
+
+/// The number π.
+const pi: f64 = 3.141592653589793f64;
+
+/// Two times π.
+const tau: f64 = 6.283185307179586f64;
+
+/// Euler's number.
+const e: f64 = 2.718281828459045f64;
+
+/// Infinity. The negative one is `-math:inf`.
+const inf: f64 = (1.0f64 / 0.0f64);
+
+/// What is not a number. It is not equal to itself: use `is_nan`.
+const nan: f64 = (0.0f64 / 0.0f64);
+
+/// The smallest `int`, which depends on the system.
+const int_min: int = (-9223372036854775807 - 1);
+
+/// The largest `int`, which depends on the system.
+const int_max: int = (9223372036854775807);
+
+/// The largest `uint`, which depends on the system.
+const uint_max: uint = (18446744073709551615u);
+
+/// The sine of `x`, in radians.
+func sin(x: f32|f64) -> f32|f64 {}
+
+/// The cosine of `x`, in radians.
+func cos(x: f32|f64) -> f32|f64 {}
+
+/// The tangent of `x`, in radians.
+func tan(x: f32|f64) -> f32|f64 {}
+
+/// The angle, in radians, whose sine is `x`. NaN if `x` is not from -1 to 1.
+func asin(x: f32|f64) -> f32|f64 {}
+
+/// The angle, in radians, whose cosine is `x`. NaN if `x` is not from -1 to 1.
+func acos(x: f32|f64) -> f32|f64 {}
+
+/// The angle, in radians, whose tangent is `x`.
+func atan(x: f32|f64) -> f32|f64 {}
+
+/// The hyperbolic sine of `x`.
+func sinh(x: f32|f64) -> f32|f64 {}
+
+/// The hyperbolic cosine of `x`.
+func cosh(x: f32|f64) -> f32|f64 {}
+
+/// The hyperbolic tangent of `x`.
+func tanh(x: f32|f64) -> f32|f64 {}
+
+/// The square root of `x`. NaN if it is negative.
+func sqrt(x: f32|f64) -> f32|f64 {}
+
+/// The cube root of `x`.
+func cbrt(x: f32|f64) -> f32|f64 {}
+
+/// `e` to the power of `x`.
+func exp(x: f32|f64) -> f32|f64 {}
+
+/// The natural logarithm of `x`. NaN if it is negative.
+func ln(x: f32|f64) -> f32|f64 {}
+
+/// The logarithm of `x` in base 2. NaN if it is negative.
+func log2(x: f32|f64) -> f32|f64 {}
+
+/// The logarithm of `x` in base 10. NaN if it is negative.
+func log10(x: f32|f64) -> f32|f64 {}
+
+/// `x` rounded down.
+func floor(x: f32|f64) -> f32|f64 {}
+
+/// `x` rounded up.
+func ceil(x: f32|f64) -> f32|f64 {}
+
+/// The nearest integer. Halfway, the one farther from 0.
+func round(x: f32|f64) -> f32|f64 {}
+
+/// `x` without its fraction: rounded towards 0.
+func trunc(x: f32|f64) -> f32|f64 {}
+
+/// The fraction of `x`, with its sign.
+func fract(x: f32|f64) -> f32|f64 {}
+
+/// `x` degrees in radians.
+func to_radians(x: f32|f64) -> f32|f64 {}
+
+/// `x` radians in degrees.
+func to_degrees(x: f32|f64) -> f32|f64 {}
+
+/// Whether `x` is not a number.
+func is_nan(x: f32|f64) -> bool {}
+
+/// Whether `x` is neither infinite nor NaN.
+func is_finite(x: f32|f64) -> bool {}
+
+/// Whether `x` is infinite, positive or negative.
+func is_infinite(x: f32|f64) -> bool {}
+
+/// The angle of the point `(x, y)`, in radians.
+func atan2(y: f32|f64, x: f32|f64) -> f32|f64 {}
+
+/// The logarithm of `x` in any base.
+func log(x: f32|f64, base: f32|f64) -> f32|f64 {}
+
+/// The length of the hypotenuse: the square root of `x*x + y*y`.
+func hypot(x: f32|f64, y: f32|f64) -> f32|f64 {}
+
+/// `x` without its sign. Fails for `int_min`, which has no positive.
+func abs(x: int|uint|byte|f32|f64) -> int|uint|byte|f32|f64 {}
+
+/// -1, 0 or 1, in the type of `x`: its sign.
+func sign(x: int|uint|byte|f32|f64) -> int|uint|byte|f32|f64 {}
+
+/// The smaller of two numbers of the same type.
+func min(a: int|uint|byte|f32|f64, b: int|uint|byte|f32|f64) -> int|uint|byte|f32|f64 {}
+
+/// The larger of two numbers of the same type.
+func max(a: int|uint|byte|f32|f64, b: int|uint|byte|f32|f64) -> int|uint|byte|f32|f64 {}
+
+/// `x`, but never below `lo` or above `hi`. Fails if `lo > hi`.
+func clamp(x: int|uint|byte|f32|f64, lo: int|uint|byte|f32|f64, hi: int|uint|byte|f32|f64) -> int|uint|byte|f32|f64 {}
+
+/// The greatest common divisor, never negative.
+func gcd(a: int|uint, b: int|uint) -> int|uint {}
+
+/// The least common multiple, never negative. Fails if it does not fit.
+func lcm(a: int|uint, b: int|uint) -> int|uint {}

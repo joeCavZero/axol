@@ -1,11 +1,25 @@
+//! Vectors of two whole numbers.
+//!
+//! ```fire
+//! import("@vec2") as vec2;
+//!
+//! const sum = vec2:Vec2(1, 2) + vec2:Vec2(3, 4);  // (4, 6)
+//! ```
+
 // What `import("@vec2")` gives. There is no main.fire: this project only
 // exports, so `axol run` has nothing to run here.
 
 // `/` is the root of this library, not of the project that imports it.
 import("/format") as _format;
 
+/// A point, or how far to go from one: `Vec2(1, 2)`.
+///
+/// `+` adds two of them, and as a `string` it is written `(1, 2)`.
 type Vec2 {
+    /// How far to the right.
     var x: int;
+
+    /// How far up.
     var y: int;
 
     func __new(x, y) { return Vec2:{x = x, y = y}; }
@@ -13,10 +27,13 @@ type Vec2 {
     func __string(self) { return _format:pair(self.x, self.y); }
 }
 
-func add(a, b) {
+/// The sum of two vectors, the same as `a + b`.
+func add(a: Vec2, b: Vec2) -> Vec2 {
     return a + b;
 }
 
-func length_squared(v) {
+/// The length of `v`, squared: it is always a whole number, and enough to
+/// tell which of two vectors is longer.
+func length_squared(v: Vec2) -> int {
     return v.x * v.x + v.y * v.y;
 }

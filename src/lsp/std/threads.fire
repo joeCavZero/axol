@@ -1,0 +1,12 @@
+//! Green threads: they take turns on one thread of the system, so a call that
+//! blocks stops all of them.
+
+/// Runs `f(args...)` in a new thread. `f` must be a function, not a type.
+func spawn(f: func, args...: any) -> thread {}
+
+/// Lets the other threads run.
+func yield() -> nil {}
+
+/// Stops this thread for at least `ms` milliseconds, while the others run.
+/// Fails if `ms` is negative.
+func sleep(ms: int|uint) -> nil {}

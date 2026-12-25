@@ -1,9 +1,25 @@
 # Axol for VS Code
 
-Shows the errors of `axol check` in `.fire` files while you type, before you
-save. Nothing of your program runs. It only shows errors: there is no
-completion, hover or go to definition. What it sees and what it does not is in
+For `.fire` files, while you type and before you save:
+
+- the errors of `axol check`;
+- what a name is and its documentation, with the mouse over it;
+- `Go to Definition`, and the Outline of the file;
+- what can be written next: names, reserved words, what a module shows, the fields
+  and methods of a value, types, and the paths of `import("`;
+- the parameters of the call you are writing.
+
+Nothing of your program runs. What it sees and what it does not is in
 `docs/editor.md`, in the Axol repository.
+
+After `x.`, if nothing says what the type of `x` is, the list has the methods of
+**all** the values of the std, with their types at the side, and the members of the
+types of this file: `x` may not have them. A type hint (`x: string`) leaves only
+the right ones.
+
+In `.fire` files, this extension turns off `editor.wordBasedSuggestions`, with which
+VS Code would offer any word of the file where there is nothing to offer. Your own
+settings for `[fire]` win.
 
 The colors come from another extension, `fire-lang.fire-highlighting`, which this
 one needs.
@@ -76,3 +92,6 @@ closed.
   opens `axol.path`. The colors work all the same.
 - See the `Axol` channel of the Output panel.
 - Files inside `.axol/` are libraries that were downloaded: they are not checked.
+
+If there are errors but nothing shows up with the mouse over a name, the server
+is an old one: build Axol again and restart it.

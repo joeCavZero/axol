@@ -256,6 +256,18 @@ fn sleep_waits_at_least_the_requested_time() {
         "threads:sleep() expected int milliseconds",
     );
     assert_program_fails(
+        "threads-sleep-none",
+        "",
+        "threads:sleep();",
+        "threads:sleep() expected 1 argument, got 0",
+    );
+    assert_program_fails(
+        "threads-sleep-two",
+        "",
+        "threads:sleep(1, 2);",
+        "threads:sleep() expected 1 argument, got 2",
+    );
+    assert_program_fails(
         "threads-yield-args",
         "",
         "threads:yield(1);",
@@ -373,6 +385,42 @@ fn methods_require_a_thread() {
         "threads:spawn(1);",
         "threads:spawn() expected a function",
     );
+}
+
+#[test]
+fn methods_refuse_arguments_they_do_not_take() {
+    let mut body = String::from("var t = threads:spawn(f);\nwait(t);\n");
+
+    for method in ["join", "state", "is_finished", "pause", "resume", "cancel"] {
+        body.push_str(&format!(
+            "io:println(try t.{method}(1) else \"refused\");\n"
+        ));
+    }
+
+    body.push_str("io:println(try t.get(1, 2) else \"refused\");\nio:println(t.get(1));");
+
+    assert_program_prints(
+        "threads-method-args",
+        &format!("{WAIT}\nfunc f() {{ return 5; }}"),
+        &body,
+        &format!("{}5\n", "refused\n".repeat(7)),
+    );
+
+    for (name, call, expected) in [
+        ("threads-join-arg", "join(1)", "join() takes no arguments"),
+        (
+            "threads-get-args",
+            "get(1, 2)",
+            "get() expected 0 to 1 arguments, got 2",
+        ),
+    ] {
+        assert_program_fails(
+            name,
+            "func f() {}",
+            &format!("threads:spawn(f).{call};"),
+            expected,
+        );
+    }
 }
 
 #[test]

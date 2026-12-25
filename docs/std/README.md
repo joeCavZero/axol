@@ -23,7 +23,7 @@ functions.
 
 | Module                    | What it does                                                          |
 |---------------------------|-----------------------------------------------------------------------|
-| [`io`](../../src/standard/io.rs) | standard input and output                                      |
+| [`io`](io.md)             | standard input and output                                             |
 | [`threads`](threads.md)   | green threads: `spawn`, `yield`, `sleep`, and `t.join()`              |
 | [`math`](math.md)         | float functions, `abs`/`min`/`max`/`clamp`, `gcd`/`lcm`, constants    |
 | [`strings`](strings.md)   | text from any value, `from(value)`, and from bytes                    |
@@ -146,6 +146,44 @@ Every function checks how many arguments it got:
 math:hypot() expected 2 arguments, got 1
 process:run() expected 2 to 3 arguments, got 1
 ```
+
+So do the methods. Only the functions that take any number of values, such as
+`io:println(values...)`, have no maximum.
+
+## `is` and `impls`
+
+Two operators, with no import, ask about the type of a value:
+
+| Expression  | `true` when                                                              |
+|-------------|--------------------------------------------------------------------------|
+| `x is T`    | `x` is of the type `T`                                                   |
+| `x impls T` | `x` has every member that `T` declares, even if it is of another type    |
+
+```fire
+type Person { var __type = Person; var name; }
+type Named { var name; }
+
+const p = Person:{name = "Joe"};
+
+p is Person;               // true
+p is Named;                // false: it is a Person
+p impls Named;             // true: it has a `name`
+
+1 is int;                  // true
+1 is uint;                 // false: nothing is converted
+1 impls [int, uint];       // true: any type of the vec will do
+```
+
+- For `is` to work with a type of yours, it must declare `var __type = T;`, as the
+  types of the std do. Without it, `x is T` is always `false`.
+- `__type` is a member like the others: an object without it does not `impls` a
+  type that declares it.
+- `impls` looks at the names of the members, not at the types they declare.
+- For the types of Fire (`int`, `string`, `vec`, `func`...), both are the same.
+- With **`any`** they are opposites: `x is any` is always `false`, since `any` is not
+  the type of any value, and `x impls any` is always `true`, since `any` asks for
+  nothing. Both hold for `nil` too.
+- `is` takes one type. A vec of types is only for `impls`.
 
 ## Values
 

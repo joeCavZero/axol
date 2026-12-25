@@ -28,29 +28,30 @@ use crate::standard::utils::*;
 
 /// A method's name and implementation. The implementation gets the receiver
 /// as argument 0, already checked to be of the right kind.
-type AxolMethod = (&'static str, AxolNativeFunction);
+pub type AxolMethod = (&'static str, AxolNativeFunction);
+
+/// The methods of each kind of value. The kinds are the names `kind_name`
+/// gives.
+pub fn tables() -> [(&'static str, Vec<AxolMethod>); 7] {
+    [
+        ("vec", vec::METHODS.to_vec()),
+        ("string", string::METHODS.to_vec()),
+        ("map", map::METHODS.to_vec()),
+        ("object", object::OBJECT_METHODS.to_vec()),
+        ("type", object::NAMES_METHODS.to_vec()),
+        ("module", object::NAMES_METHODS.to_vec()),
+        ("thread", thread::methods().to_vec()),
+    ]
+}
 
 /// Registers every method of every kind of value in `unit`.
 pub fn register(fire: &mut FireEnv, unit: &mut FireUnit) -> Result<(), FireError> {
-    let thread_methods = thread::methods();
-
-    // The kinds are the names `kind_name` gives.
-    let tables: [(&'static str, &[AxolMethod]); 7] = [
-        ("vec", &vec::METHODS),
-        ("string", &string::METHODS),
-        ("map", &map::METHODS),
-        ("object", &object::OBJECT_METHODS),
-        ("type", &object::NAMES_METHODS),
-        ("module", &object::NAMES_METHODS),
-        ("thread", &thread_methods),
-    ];
-
     let mut by_name: BTreeMap<&'static str, Vec<(&'static str, AxolNativeFunction)>> =
         BTreeMap::new();
 
-    for (kind, methods) in tables {
+    for (kind, methods) in tables() {
         for (name, method) in methods {
-            by_name.entry(name).or_default().push((kind, *method));
+            by_name.entry(name).or_default().push((kind, method));
         }
     }
 

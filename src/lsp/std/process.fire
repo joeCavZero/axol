@@ -1,0 +1,68 @@
+//! This process, and running other programs. No shell is used: each argument
+//! reaches the program as it is.
+
+/// What a program did.
+type Output {
+    /// The exit code, or `nil` if a signal ended it.
+    var code: int|nil;
+
+    /// Whether the exit code is 0.
+    var success: bool;
+
+    /// What it wrote to its standard output.
+    var stdout: string;
+
+    /// What it wrote to its standard error.
+    var stderr: string;
+}
+
+/// A program that was started with `spawn`. After `wait` or `close`, everything
+/// but `close` fails.
+type Child {
+    /// The id of its process.
+    func pid(self) -> int {}
+
+    /// Writes to its input. It must have been started with `"stdin" = "pipe"`.
+    func write(self, text: string) -> nil {}
+
+    /// Closes its input, so that it sees the end.
+    func close_stdin(self) -> nil {}
+
+    /// How it ended, or `nil` if it is still running. What it wrote is not
+    /// there: only `wait` reads it.
+    func try_wait(self) -> Output|nil {}
+
+    /// Closes its input, waits for it to end and closes this handle. It blocks
+    /// all the threads.
+    func wait(self) -> Output {}
+
+    /// Ends it. Call `wait` after this.
+    func kill(self) -> nil {}
+
+    /// Lets it go on by itself. Closing it again does nothing.
+    func close(self) -> nil {}
+}
+
+/// The id of this process.
+func pid() -> int {}
+
+/// Ends the program with this exit code, which must fit in 32 bits. In a test
+/// it is an error.
+func exit(code: int) -> nil {}
+
+/// Runs a program to its end. An exit code other than 0 is not an error, but a
+/// program that does not start is.
+///
+/// The options are `"cwd"`, `"env"` (a map), `"clear_env"` (a bool) and
+/// `"stdin"`, the text it reads.
+///
+/// Optional: `options`.
+func run(command: string, args: vec[string], options: map) -> Output {}
+
+/// Starts a program and goes on. Fails if it does not start.
+///
+/// The options are `"cwd"`, `"env"` (a map), `"clear_env"` (a bool), and
+/// `"stdin"`, `"stdout"` and `"stderr"`, each `"inherit"`, `"pipe"` or `"null"`.
+///
+/// Optional: `options`.
+func spawn(command: string, args: vec[string], options: map) -> Child {}

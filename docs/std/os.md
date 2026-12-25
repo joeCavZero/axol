@@ -43,7 +43,9 @@ that look like Axol flags.
 | `remove_env(name)`     | unsets it (no error if it was not set)                         |
 | `envs()`               | a `map` from name to value, sorted by name (variables that are not UTF-8 are left out) |
 
-A name must not be empty or contain `=` or NUL.
+`set_env` and `remove_env` fail if the name is empty or contains `=` or NUL, and
+`set_env` also if the value contains NUL. No variable can have such a name, so
+`env("")` is `nil`, not an error.
 
 ## Directories
 

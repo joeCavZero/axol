@@ -32,7 +32,7 @@ Sunday) and `yearday` (1–366).
 | Function            | Result                                                                     |
 |---------------------|----------------------------------------------------------------------------|
 | `date(ms)`          | the `time:Date` of `ms`                                                    |
-| `from_date(d)`      | the ms of a date: a `time:Date`, or any object with the same date fields (`weekday` and `yearday` are ignored). Every field is checked: February 31st is an error |
+| `from_date(d)`      | the ms of a date: a `time:Date`, or any object with the same date fields (`weekday` and `yearday` are ignored). Every field is checked: February 31st is an error, and so is a year beyond ±100,000,000 |
 | `format(ms, pattern)` | `ms` formatted with the directives below; an unknown one is an error    |
 | `iso(ms)`           | `"2026-12-21T13:13:26.000Z"`                                               |
 | `parse_iso(s)`      | the ms of exactly `YYYY-MM-DDTHH:MM:SS[.mmm]Z`, or `nil`                   |

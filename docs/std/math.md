@@ -58,7 +58,7 @@ type, and return that type.
 | Function           | Result                                                          |
 |--------------------|-----------------------------------------------------------------|
 | `abs(x)`           | absolute value; `abs(math:int_min)` is a numeric overflow error |
-| `sign(x)`          | `-1`, `0` or `1` in the type of `x` (`uint`/`byte`: `0` or `1`; a float NaN gives NaN) |
+| `sign(x)`          | `-1`, `0` or `1` in the type of `x` (`uint`/`byte`: `0` or `1`; a float NaN gives NaN, and `-0.0` gives `-0.0`) |
 | `min(a, b)`        | the smaller one                                                 |
 | `max(a, b)`        | the larger one                                                  |
 | `clamp(x, lo, hi)` | `x` limited to `[lo, hi]`; `lo > hi` is an error                |

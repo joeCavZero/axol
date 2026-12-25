@@ -11,12 +11,13 @@ use fire::lexer::{FireToken, lex_source};
 use fire::prelude::*;
 
 use super::position::{AxolLspRange, range_of};
+use super::std_files::is_std_file;
 use super::uri::file_path;
 use crate::check::check_source;
 use crate::debug::error::{AxolProblem, problems};
 use crate::execute::{AxolEnvironment, AxolRunOptions, prepare};
 use crate::libraries::AXOL_DIR;
-use crate::project::{AxolPackage, search_project};
+use crate::project::{AxolPackage, AxolPackages, search_project};
 use crate::standard::import::AxolImporter;
 
 /// How many `{`, `[` and `(` may be open at once. Besides the stack, the time
@@ -38,7 +39,7 @@ const STACK_PER_TOKEN: usize = if cfg!(debug_assertions) {
 };
 
 /// Only addresses are reserved: memory is used if the code is really deep.
-const MIN_STACK: usize = 8 * MB;
+pub const MIN_STACK: usize = 8 * MB;
 const MAX_STACK: usize = 1024 * MB;
 
 /// The deepest tree that surely fits in `MAX_STACK`. A file gets here without
@@ -72,7 +73,7 @@ pub fn log(message: &str) {
 /// `text`. Nothing of the program runs.
 pub fn analyze(uri: &str, text: &Arc<String>) -> Vec<AxolLspDiagnostic> {
     let file = match find_place(uri) {
-        Place::Ignored => return Vec::new(),
+        Place::NotFire | Place::Downloaded(_) | Place::Std(_) => return Vec::new(),
         Place::BadProject(problem) => return vec![error(text, problem, None)],
         Place::Checked(file) => file,
     };
@@ -127,12 +128,12 @@ fn error(text: &str, message: String, position: Option<&FirePosition>) -> AxolLs
 
 /// Runs `work` in a thread with `stack` bytes. If it panics or can't start,
 /// says so on stderr and gives `None`.
-fn isolated<T: Send + 'static>(
+pub fn isolated<T: Send + 'static>(
     stack: usize,
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Option<T> {
     let thread = thread::Builder::new()
-        .name("check".to_string())
+        .name("worker".to_string())
         .stack_size(stack)
         .spawn(work);
 
@@ -142,13 +143,13 @@ fn isolated<T: Send + 'static>(
 
             // The panic itself was already written there.
             Err(_) => {
-                log("a check failed; the server goes on");
+                log("this failed; the server goes on");
                 None
             }
         },
 
         Err(e) => {
-            log(&format!("failed to start a check: {e}"));
+            log(&format!("failed to start a thread: {e}"));
             None
         }
     }
@@ -292,8 +293,14 @@ fn find_problems(file: CheckedFile, source: &str) -> Vec<AxolProblem> {
 /// What to do with an open file.
 #[derive(Debug, PartialEq, Eq)]
 enum Place {
-    /// Code of a library that was downloaded, or not Fire code.
-    Ignored,
+    NotFire,
+
+    /// Code of a library that was downloaded: its canonical path.
+    Downloaded(PathBuf),
+
+    /// One of the files that describe the std: its canonical path. They have no
+    /// code in their functions.
+    Std(PathBuf),
 
     /// Its project's `axol.toml` is invalid, so its rules are unknown.
     BadProject(String),
@@ -314,6 +321,62 @@ struct CheckedFile {
     is_entry: bool,
 }
 
+/// Where the imports of an open file are resolved.
+#[derive(Debug)]
+pub struct AxolHome {
+    /// Canonical.
+    pub path: PathBuf,
+
+    /// `None` for a file on its own, which only imports the std.
+    pub package: Option<AxolPackage>,
+    pub packages: AxolPackages,
+}
+
+/// The home of the file `uri`: unlike `analyze`, also of a downloaded one.
+/// `None` if it is not Fire code.
+pub fn find_home(uri: &str) -> Option<AxolHome> {
+    let (path, package) = match find_place(uri) {
+        Place::NotFire => return None,
+
+        // Its diagnostics say what is wrong. What the file has is still there.
+        Place::BadProject(_) => {
+            let path = file_path(uri).map_or_else(|| PathBuf::from(uri), |path| canonical(&path));
+
+            (path, None)
+        }
+
+        Place::Std(path) => (path, None),
+        Place::Checked(file) => (file.path, file.package),
+
+        Place::Downloaded(path) => {
+            let package = search_project(path.parent().unwrap_or(&path)).and_then(|project| {
+                project
+                    .map(|project| AxolPackage::new(&project))
+                    .transpose()
+            });
+
+            // The libraries that it uses are next to it, in the project that
+            // downloaded them all.
+            let main = path
+                .ancestors()
+                .find(|folder| folder.file_name().is_some_and(|name| name == AXOL_DIR))
+                .and_then(Path::parent);
+
+            return Some(AxolHome {
+                packages: main.map(AxolPackages::installed_in).unwrap_or_default(),
+                package: package.unwrap_or_default(),
+                path,
+            });
+        }
+    };
+
+    Some(AxolHome {
+        packages: package.as_ref().map(AxolPackages::new).unwrap_or_default(),
+        package,
+        path,
+    })
+}
+
 fn find_place(uri: &str) -> Place {
     let alone = |path: PathBuf| {
         Place::Checked(CheckedFile {
@@ -332,13 +395,17 @@ fn find_place(uri: &str) -> Place {
         .extension()
         .is_some_and(|extension| extension != "fire")
     {
-        return Place::Ignored;
+        return Place::NotFire;
     }
 
     let path = canonical(&opened);
 
     if is_downloaded(&opened) || is_downloaded(&path) {
-        return Place::Ignored;
+        return Place::Downloaded(path);
+    }
+
+    if is_std_file(&path) {
+        return Place::Std(path);
     }
 
     let found = search_project(path.parent().unwrap_or(&path)).and_then(|project| match project {
@@ -398,7 +465,7 @@ fn is_downloaded(path: &Path) -> bool {
 }
 
 /// The canonical path of a file that may not be on disk yet.
-fn canonical(path: &Path) -> PathBuf {
+pub fn canonical(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| canonical_folder(path))
 }
 

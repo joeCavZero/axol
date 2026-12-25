@@ -128,9 +128,14 @@ pub struct AxolPackages {
 impl AxolPackages {
     /// The packages of a run of the project `main`.
     pub fn new(main: &AxolPackage) -> Self {
+        Self::installed_in(&main.dir)
+    }
+
+    /// The same, when only the folder of the main project is known.
+    pub fn installed_in(dir: &Path) -> Self {
         Self {
             loaded: RefCell::default(),
-            installed: Some(AxolLibraries::new(&main.dir)),
+            installed: Some(AxolLibraries::new(dir)),
         }
     }
 

@@ -9,7 +9,7 @@ import("process") as process;
 | Function      | Result                                                     |
 |---------------|------------------------------------------------------------|
 | `pid()`       | the process id, `int`                                      |
-| `exit(code)`  | flushes stdout and stderr and ends the process with `code`. An error in a [test](../testing.md) |
+| `exit(code)`  | flushes stdout and stderr and ends the process with `code`, an `int` that must fit in 32 bits. An error in a [test](../testing.md) |
 
 ## Running programs
 

@@ -64,7 +64,8 @@ There are no other aliases. C's `int` is `"i32"` on every supported target,
 
 A bound function checks its arguments before the C call: a wrong count or
 type, or an integer out of range, is an error. Calling it after `close()`
-is an error: `ffi: library 'libm.so.6' is closed (calling 'sqrt')`.
+is an error: `ffi: library 'libm.so.6' is closed (calling 'sqrt')`. So is any
+method of the closed library but `close()`, even `path()`.
 
 ```fire
 const libm = ffi:open("libm.so.6");
@@ -80,10 +81,10 @@ io:println(ldexp(1.5f64, 3));        // 12
 | Name                              | Result                                                         |
 |-----------------------------------|----------------------------------------------------------------|
 | `null`                            | `0u`, the null pointer                                         |
-| `sizeof(type)`                    | the size of a type in bytes, `int`                             |
-| `alloc(size)`                     | a pointer to `size` zeroed bytes, aligned to 16                |
+| `sizeof(type)`                    | the size of a type in bytes, `int`; `"void"` has none and is an error |
+| `alloc(size)`                     | a pointer to `size` zeroed bytes, aligned to 16; a `size` of 0 is an error |
 | `free(ptr)`                       | releases a block from `alloc` or `cstring`                     |
-| `cstring(s)`                      | a NUL-terminated copy of `s` (release it with `free`)          |
+| `cstring(s)`                      | a NUL-terminated copy of `s` (release it with `free`); a NUL inside `s` is an error |
 | `read_cstring(ptr)`               | the string at `ptr`, or `nil` for NULL; non-UTF-8 is an error  |
 | `read(ptr, type, offset?)`        | the value of `type` at `ptr + offset`                          |
 | `write(ptr, type, value, offset?)`| writes `value` as `type` at `ptr + offset`                     |

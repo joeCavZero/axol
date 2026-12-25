@@ -1,18 +1,19 @@
-//! From Fire's positions to the editor's.
+//! Between Fire's positions and the editor's.
 //!
 //! Fire counts lines and columns from 1, in characters, and its lexer drops
 //! every `\r` before counting. LSP counts from 0, in UTF-16 units, and ends a
 //! line at `\n`, `\r\n` or a lone `\r`.
 
+use fire::lexer::FirePositionedToken;
 use fire::prelude::FirePosition;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct AxolLspPosition {
     pub line: usize,
     pub character: usize,
 }
 
-/// Part of one line; `end` is not included.
+/// `end` is not included.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AxolLspRange {
     pub start: AxolLspPosition,
@@ -118,6 +119,214 @@ fn editor_range(text: &str, start: usize, end: usize) -> AxolLspRange {
     }
 }
 
+/// Where a token is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AxolTokenPlace {
+    /// Bytes of the text; `end` is not included.
+    pub start: usize,
+    pub end: usize,
+
+    pub range: AxolLspRange,
+}
+
+/// Goes over a text once, counting as Fire and as the editor do.
+struct Cursor<'a> {
+    text: &'a str,
+    offset: usize,
+
+    /// Of Fire.
+    line: usize,
+    column: usize,
+
+    editor: AxolLspPosition,
+}
+
+impl Cursor<'_> {
+    /// Goes over a character. `false` at the end.
+    fn step(&mut self) -> bool {
+        let rest = &self.text[self.offset..];
+
+        let Some(ch) = rest.chars().next() else {
+            return false;
+        };
+
+        self.offset += ch.len_utf8();
+
+        match ch {
+            '\n' => {
+                self.line += 1;
+                self.column = 1;
+            }
+
+            '\r' => {}
+            _ => self.column += 1,
+        }
+
+        if ch == '\n' || (ch == '\r' && !rest.starts_with("\r\n")) {
+            self.editor.line += 1;
+            self.editor.character = 0;
+        } else {
+            self.editor.character += ch.len_utf16();
+        }
+
+        true
+    }
+
+    /// Goes to a position of Fire. A `\r` that is there belongs to what ends
+    /// before it, and not to what starts after it.
+    fn go_to(&mut self, line: usize, column: usize, is_start: bool) {
+        while (self.line, self.column) < (line, column)
+            || (is_start && self.text[self.offset..].starts_with('\r'))
+        {
+            if !self.step() {
+                return;
+            }
+        }
+    }
+}
+
+/// Where each token is, in the same order.
+pub fn token_places(text: &str, tokens: &[FirePositionedToken]) -> Vec<AxolTokenPlace> {
+    let mut places = Vec::with_capacity(tokens.len());
+
+    let mut cursor = Cursor {
+        text,
+        offset: 0,
+        line: 1,
+        column: 1,
+        editor: AxolLspPosition {
+            line: 0,
+            character: 0,
+        },
+    };
+
+    for (index, token) in tokens.iter().enumerate() {
+        let FirePosition {
+            line,
+            column,
+            length,
+            ..
+        } = token.position;
+
+        let column = column.unwrap_or(1);
+
+        cursor.go_to(line, column, true);
+
+        let start = cursor.offset;
+        let editor_start = cursor.editor;
+
+        match length {
+            Some(length) => cursor.go_to(line, column.saturating_add(length), false),
+
+            // A string of many lines.
+            None => {
+                let end = start + string_length(&text[start..]);
+
+                let next = tokens.get(index + 1).map_or((usize::MAX, 0), |next| {
+                    (next.position.line, next.position.column.unwrap_or(1))
+                });
+
+                while cursor.offset < end && (cursor.line, cursor.column) < next && cursor.step() {}
+            }
+        }
+
+        places.push(AxolTokenPlace {
+            start,
+            end: cursor.offset,
+            range: AxolLspRange {
+                start: editor_start,
+                end: cursor.editor,
+            },
+        });
+    }
+
+    places
+}
+
+/// The bytes of the string that `text` starts with, quotes included.
+fn string_length(text: &str) -> usize {
+    closed_string(text).unwrap_or(text.len())
+}
+
+/// `string_length`, if the string is closed.
+pub fn closed_string(text: &str) -> Option<usize> {
+    if let Some(rest) = text.strip_prefix("#\"") {
+        return rest.find("\"#").map(|length| length + 4);
+    }
+
+    let mut escaped = false;
+
+    for (index, ch) in text.char_indices().skip(1) {
+        match ch {
+            _ if escaped => escaped = false,
+            '\\' => escaped = true,
+            '"' => return Some(index + 1),
+            _ => {}
+        }
+    }
+
+    None
+}
+
+/// Whether `position` is in `text`: in one of its lines, and not after it.
+pub fn is_inside(text: &str, position: AxolLspPosition) -> bool {
+    offset_at(text, position).is_some()
+}
+
+/// The byte of `text` at `position`, if it is in one of its lines.
+pub fn offset_at(text: &str, position: AxolLspPosition) -> Option<usize> {
+    let mut rest = text;
+
+    for _ in 0..position.line {
+        let end = rest.find(['\r', '\n'])?;
+
+        let width = if rest[end..].starts_with("\r\n") {
+            2
+        } else {
+            1
+        };
+        rest = &rest[end + width..];
+    }
+
+    let line = rest.split(['\r', '\n']).next().unwrap_or_default();
+    let mut left = position.character;
+    let mut offset = text.len() - rest.len();
+
+    for ch in line.chars() {
+        // In the middle of a character of two units, it is before it.
+        if left < ch.len_utf16() {
+            return Some(offset);
+        }
+
+        left -= ch.len_utf16();
+        offset += ch.len_utf8();
+    }
+
+    (left == 0).then_some(offset)
+}
+
+/// The byte where a position of Fire starts.
+pub fn start_of(text: &str, position: &FirePosition) -> usize {
+    let (start, line) = fire_line(text, position.line);
+
+    start + offset_of(line, position.column.unwrap_or(1).saturating_sub(1))
+}
+
+/// The line and column of Fire at a byte of `text`.
+pub fn fire_position(text: &str, offset: usize) -> (usize, usize) {
+    let before = &text[..offset];
+    let line_start = before.rfind('\n').map_or(0, |end| end + 1);
+
+    (
+        before.matches('\n').count() + 1,
+        before[line_start..]
+            .chars()
+            .filter(|ch| *ch != '\r')
+            .count()
+            + 1,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -176,5 +385,58 @@ mod tests {
         assert_eq!(range("  ab ", 0, Some(1), Some(1)), (0, 2, 4));
         assert_eq!(flat(range_of("  ab \nx", None)), (0, 2, 4));
         assert_eq!(flat(range_of("", None)), (0, 0, 0));
+    }
+    #[test]
+    fn places_of_tokens() {
+        let text = "é = \"😀\";\r\n\tb \rc = \"x\r\ny\\\"z\" // w\r\n;d";
+        let scan = fire::lexer::scan_source(text, 0);
+
+        let found: Vec<_> = token_places(text, &scan.tokens)
+            .into_iter()
+            .map(|place| {
+                let AxolLspRange { start, end } = place.range;
+
+                (
+                    &text[place.start..place.end],
+                    (start.line, start.character),
+                    (end.line, end.character),
+                )
+            })
+            .collect();
+
+        assert_eq!(
+            found,
+            [
+                ("é", (0, 0), (0, 1)),
+                ("=", (0, 2), (0, 3)),
+                ("\"😀\"", (0, 4), (0, 8)),
+                (";", (0, 8), (0, 9)),
+                ("b", (1, 1), (1, 2)),
+                // After a lone `\r`, which only the editor counts.
+                ("c", (2, 0), (2, 1)),
+                ("=", (2, 2), (2, 3)),
+                ("\"x\r\ny\\\"z\"", (2, 4), (3, 5)),
+                (";", (4, 0), (4, 1)),
+                ("d", (4, 1), (4, 2)),
+            ]
+        );
+    }
+
+    #[test]
+    fn positions_outside_the_text() {
+        let text = "é😀\r\nb\rc\n";
+
+        for (line, last) in [(0, 3), (1, 1), (2, 1), (3, 0)] {
+            for character in 0..=last {
+                assert!(is_inside(text, AxolLspPosition { line, character }));
+            }
+
+            let character = last + 1;
+            assert!(!is_inside(text, AxolLspPosition { line, character }));
+        }
+
+        for line in [4, usize::MAX] {
+            assert!(!is_inside(text, AxolLspPosition { line, character: 0 }));
+        }
     }
 }

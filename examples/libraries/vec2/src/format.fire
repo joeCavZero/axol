@@ -1,6 +1,10 @@
-// Private to the library: who imports "@vec2" can't reach this file.
+//! How the vectors are written.
+//!
+//! Private to the library: who imports `@vec2` can't reach this file.
+
 import("strings") as _strings;
 
-func pair(x, y) {
+/// `(x, y)`
+func pair(x, y) -> string {
     return "(" .. _strings:from(x) .. ", " .. _strings:from(y) .. ")";
 }

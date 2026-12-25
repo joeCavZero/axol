@@ -1,0 +1,30 @@
+//! Standard input and output.
+
+/// Writes the values as text, separated by spaces.
+func print(values...: any) -> nil {}
+
+/// Writes the values as text, separated by spaces, and ends the line.
+func println(values...: any) -> nil {}
+
+/// `print`, to the standard error.
+func eprint(values...: any) -> nil {}
+
+/// `println`, to the standard error.
+func eprintln(values...: any) -> nil {}
+
+/// Sends to the system what is still waiting, which `print` and `println`
+/// already do.
+func flush() -> nil {}
+
+/// Clears the terminal and puts the cursor at its top.
+func clear_screen() -> nil {}
+
+/// The next line of the input, without its line ending, or `nil` at the end.
+/// Fails if it is not UTF-8.
+func read_line() -> string|nil {}
+
+/// The rest of the input. Fails if it is not UTF-8.
+func read_all() -> string {}
+
+/// The next byte of the input, or `nil` at the end.
+func read_byte() -> byte|nil {}

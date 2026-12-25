@@ -173,7 +173,7 @@ fn literal_imports(tokens: &[FirePositionedToken]) -> Vec<(&str, &FirePosition)>
 
 /// Whether the file has a global of its own called `import`, which takes the
 /// place of the native one.
-fn declares_import(tokens: &[FirePositionedToken]) -> bool {
+pub fn declares_import(tokens: &[FirePositionedToken]) -> bool {
     let mut depth = 0usize;
 
     for pair in tokens.windows(2) {

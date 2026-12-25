@@ -1,0 +1,122 @@
+//! Files and folders on the disk. Relative paths start at
+//! `os:current_dir()`.
+
+/// What the disk says about a file or folder.
+type Metadata {
+    /// The size in bytes.
+    var size: int;
+
+    /// Whether it is a file, or a link to one.
+    var is_file: bool;
+
+    /// Whether it is a folder, or a link to one.
+    var is_dir: bool;
+
+    /// Whether the path itself is a link.
+    var is_symlink: bool;
+
+    /// Whether writing to it is not allowed.
+    var readonly: bool;
+
+    /// When it last changed, in milliseconds since 1970, or `nil` if the system
+    /// does not say.
+    var modified_ms: int|nil;
+}
+
+/// An open file, from `open`. After `close`, everything but `close` fails.
+type File {
+    /// The next line, without its line ending, or `nil` at the end. Fails if it
+    /// is not UTF-8.
+    func read_line(self) -> string|nil {}
+
+    /// The rest of the file. Fails if it is not UTF-8.
+    func read_all(self) -> string {}
+
+    /// Up to `n` bytes, or `nil` at the end. With 0, an empty `vec`.
+    func read_bytes(self, n: int) -> vec[byte]|nil {}
+
+    /// Writes `text` at the current position.
+    func write(self, text: string) -> nil {}
+
+    /// Writes `bytes` at the current position.
+    func write_bytes(self, bytes: vec[byte]) -> nil {}
+
+    /// Sends what was written and is still waiting to the system.
+    func flush(self) -> nil {}
+
+    /// Goes to a position, in bytes from the start.
+    func seek(self, position: int) -> nil {}
+
+    /// The current position, in bytes from the start.
+    func position(self) -> int {}
+
+    /// The path it was opened with.
+    func path(self) -> string {}
+
+    /// Closes the file. Closing it again does nothing.
+    func close(self) -> nil {}
+}
+
+/// Reads the whole file as a string.
+///
+/// Fails if the text is not UTF-8: use `read_bytes`.
+func read(path: string) -> string {}
+
+/// Reads the whole file as bytes.
+func read_bytes(path: string) -> vec[byte] {}
+
+/// Makes `text` the whole content of the file, creating it if needed.
+func write(path: string, text: string) -> nil {}
+
+/// Makes `bytes` the whole content of the file, creating it if needed.
+func write_bytes(path: string, bytes: vec[byte]) -> nil {}
+
+/// Adds `text` to the end of the file, creating it if needed.
+func append(path: string, text: string) -> nil {}
+
+/// Adds `bytes` to the end of the file, creating it if needed.
+func append_bytes(path: string, bytes: vec[byte]) -> nil {}
+
+/// Whether there is something at `path`. It never fails.
+func exists(path: string) -> bool {}
+
+/// Whether `path` is a file, or a link to one.
+func is_file(path: string) -> bool {}
+
+/// Whether `path` is a folder, or a link to one.
+func is_dir(path: string) -> bool {}
+
+/// The size, kind and last change of what is at `path`. Fails if there is
+/// nothing, or if it is a link to nothing.
+func metadata(path: string) -> Metadata {}
+
+/// The names, not the paths, of what is in the folder, sorted.
+func list_dir(path: string) -> vec[string] {}
+
+/// Creates a folder. Fails if it exists, or if the one it goes in does not.
+func create_dir(path: string) -> nil {}
+
+/// Creates a folder and the ones it goes in. It may exist already.
+func create_dir_all(path: string) -> nil {}
+
+/// Removes a file.
+func remove_file(path: string) -> nil {}
+
+/// Removes a folder. Fails if it is not empty.
+func remove_dir(path: string) -> nil {}
+
+/// Removes a folder and **everything** in it.
+func remove_dir_all(path: string) -> nil {}
+
+/// Copies a file and gives how many bytes it has.
+func copy(from: string, to: string) -> int {}
+
+/// Moves a file or folder.
+func rename(from: string, to: string) -> nil {}
+
+/// The absolute path, with links resolved. Fails if there is nothing there.
+func canonical(path: string) -> string {}
+
+/// Opens a file. `mode` is `"read"`, `"write"` (creates or empties it),
+/// `"append"` (creates it if needed) or `"read_write"` (it must exist).
+func open(path: string, mode: string) -> File {}

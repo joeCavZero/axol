@@ -1,0 +1,106 @@
+//! TCP and UDP. An address is `"host:port"`, and port 0 is any that is free.
+//!
+//! What waits blocks all the threads; the `try_` functions never wait.
+
+/// Waits for TCP connections, from `listen`.
+type TcpListener {
+    /// Waits for a connection.
+    func accept(self) -> TcpStream {}
+
+    /// A connection that is waiting, or `nil`.
+    func try_accept(self) -> TcpStream|nil {}
+
+    /// The address it listens on, with the real port.
+    func local_addr(self) -> string {}
+
+    /// Stops listening. Closing it again does nothing.
+    func close(self) -> nil {}
+}
+
+/// A TCP connection, from `connect` or `accept`.
+type TcpStream {
+    /// Waits for up to `max` bytes, which cannot be 0, and gives what arrived:
+    /// at most 1 MiB in one call. `nil` if the other side closed.
+    func read(self, max: int) -> vec[byte]|nil {}
+
+    /// Up to `max` bytes that already arrived, or an empty `vec` if none did.
+    /// `nil` if the other side closed. `max` cannot be 0, and one call gives at
+    /// most 1 MiB.
+    func try_read(self, max: int) -> vec[byte]|nil {}
+
+    /// Waits for a line, without its line ending. `nil` at the end. Fails if it is
+    /// not UTF-8.
+    func read_line(self) -> string|nil {}
+
+    /// Sends the whole text.
+    func write(self, text: string) -> nil {}
+
+    /// Sends all the bytes.
+    func write_bytes(self, bytes: vec[byte]) -> nil {}
+
+    /// The address of this side.
+    func local_addr(self) -> string {}
+
+    /// The address of the other side.
+    func peer_addr(self) -> string {}
+
+    /// Ends both directions: the other side sees the end.
+    func shutdown(self) -> nil {}
+
+    /// Closes the connection. Closing it again does nothing.
+    func close(self) -> nil {}
+}
+
+/// Sends and receives UDP packets, from `bind`.
+type UdpSocket {
+    /// Sends one packet, a string or a `vec` of `byte`, and gives how many bytes
+    /// were sent.
+    func send_to(self, data: string|vec[byte], addr: string) -> int {}
+
+    /// Waits for a packet. What passes `max` bytes is lost. `max` cannot be 0,
+    /// and 65536 is enough for any packet.
+    func recv(self, max: int) -> Packet {}
+
+    /// A packet that already arrived, or `nil`. What passes `max` bytes is lost.
+    /// `max` cannot be 0, and 65536 is enough for any packet.
+    func try_recv(self, max: int) -> Packet|nil {}
+
+    /// The address of the socket, with the real port.
+    func local_addr(self) -> string {}
+
+    /// Closes the socket. Closing it again does nothing.
+    func close(self) -> nil {}
+}
+
+/// A UDP packet.
+type Packet {
+    /// What came in it.
+    var data: vec[byte];
+
+    /// The address of who sent it.
+    var addr: string;
+}
+
+/// The IP addresses of `host`. Fails if it has none.
+func resolve(host: string) -> vec[string] {}
+
+/// Whether `text` is an IP address, without a port.
+func is_ip(text: string) -> bool {}
+
+/// Whether `text` is an IPv4 address, without a port.
+func is_ipv4(text: string) -> bool {}
+
+/// Whether `text` is an IPv6 address, without a port or brackets.
+func is_ipv6(text: string) -> bool {}
+
+/// Connects by TCP. If `addr` leads to more than one address, each one is tried
+/// for up to `timeout_ms`, which cannot be 0.
+///
+/// Optional: `timeout_ms`.
+func connect(addr: string, timeout_ms: int) -> TcpStream {}
+
+/// Listens for TCP connections at `addr`.
+func listen(addr: string) -> TcpListener {}
+
+/// A UDP socket at `addr`.
+func bind(addr: string) -> UdpSocket {}

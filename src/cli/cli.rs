@@ -512,8 +512,9 @@ COMMANDS:
                                   uses, if given), and tell about new versions
     libs                          Show the libraries as a tree
     lsp                           Start the language server, which editors
-                                  use to show the errors of 'axol check' as
-                                  you type (LSP on stdin and stdout)
+                                  use to show errors and documentation and
+                                  to complete names as you type (LSP on
+                                  stdin and stdout)
     version                       Show Axol version
     help                          Show this help
 "

@@ -1,0 +1,8 @@
+//! Strings made from other values. What works on a string is a method of it, as
+//! in `"a,b".split(",")`.
+
+/// The text that `io:print(value)` writes, with the `__string` of an object.
+func from(value: any) -> string {}
+
+/// The string with these UTF-8 bytes, or `nil` if they are not valid.
+func from_bytes(bytes: vec[byte]) -> string|nil {}

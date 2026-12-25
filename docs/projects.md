@@ -63,7 +63,8 @@ when the code runs, so `axol check` does not see them:
 An import right after `try`, as in `try import("@extra") else nil`, is not
 checked either: the program is ready for it to fail.
 
-Editors can show the same errors as you type: see [editor.md](editor.md).
+Editors can show the same errors as you type, and the documentation of each
+name: see [editor.md](editor.md) and [comments.md](comments.md).
 
 ## Tests
 

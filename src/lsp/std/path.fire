@@ -1,0 +1,36 @@
+//! Paths as text: nothing here looks at the disk.
+
+/// What separates the parts of a path: `/`, or `\` on Windows.
+const sep: string = ("/");
+
+/// The paths put together. An absolute one replaces those before it.
+func join(path: string, others...: string) -> string {}
+
+/// The path without its last part, or `nil` if it has only one.
+func parent(path: string) -> string|nil {}
+
+/// The last part of the path, or `nil` if it ends in `..` or is the root.
+func file_name(path: string) -> string|nil {}
+
+/// The name of the file without its extension, or `nil` if there is no name.
+func stem(path: string) -> string|nil {}
+
+/// The extension without the dot, or `nil` if it has none.
+func extension(path: string) -> string|nil {}
+
+/// The path with another extension, given without the dot. `""` removes it.
+func with_extension(path: string, ext: string) -> string {}
+
+/// Whether the path starts at the root.
+func is_absolute(path: string) -> bool {}
+
+/// The parts of the path, the root included.
+func components(path: string) -> vec[string] {}
+
+/// The path without `.` and with each `..` resolved in the text, so links are
+/// not followed.
+func normalize(path: string) -> string {}
+
+/// The path from the root, starting at the current directory if it is relative.
+/// It is not normalized.
+func absolute(path: string) -> string {}

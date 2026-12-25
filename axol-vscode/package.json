@@ -1,7 +1,7 @@
 {
   "name": "axol-vscode",
   "displayName": "Axol",
-  "description": "Shows the errors of 'axol check' while you type Fire code.",
+  "description": "Errors, documentation, definitions and completion while you type Fire code.",
   "version": "0.1.0",
   "publisher": "fire-lang",
   "license": "UNLICENSED",
@@ -33,6 +33,11 @@
         "category": "Axol"
       }
     ],
+    "configurationDefaults": {
+      "[fire]": {
+        "editor.wordBasedSuggestions": "off"
+      }
+    },
     "configuration": {
       "title": "Axol",
       "properties": {

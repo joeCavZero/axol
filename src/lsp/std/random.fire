@@ -1,0 +1,25 @@
+//! Random numbers, **not** for passwords or keys: they can be predicted.
+
+/// Starts the sequence again from `n`: the same seed gives the same numbers.
+func seed(n: int|uint) -> nil {}
+
+/// A number from `min` to `max`, both included. Fails if `min > max`.
+func integer(min: int, max: int) -> int {}
+
+/// A number from `min` to `max`, both included. Fails if `min > max`.
+func unsigned(min: uint, max: uint) -> uint {}
+
+/// A number from 0 up to, but not including, 1.
+func float() -> f64 {}
+
+/// `true` or `false`, equally likely.
+func boolean() -> bool {}
+
+/// `n` random bytes. Fails if `n` is negative.
+func bytes(n: int) -> vec[byte] {}
+
+/// A random item of `v`. Fails if it is empty.
+func choice(v: vec) -> any {}
+
+/// A new vector with the items of `v` in random order; `v` does not change.
+func shuffle(v: vec) -> vec {}

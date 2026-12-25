@@ -1,0 +1,69 @@
+//! Calls C functions in dynamic libraries.
+//!
+//! **Unsafe**: a wrong signature or pointer can crash the program or corrupt its
+//! memory.
+//!
+//! A C type is a string: `"void"`, `"bool"`, `"i8"` to `"i64"`, `"u8"` to
+//! `"u64"`, `"isize"`, `"usize"`, `"c_long"`, `"c_ulong"`, `"f32"`, `"f64"`,
+//! `"ptr"` or `"cstr"`.
+
+/// The null pointer.
+const null: uint = 0u;
+
+/// An open library, from `open`. After `close`, everything but `close` fails.
+type Library {
+    /// The C function `name` as a Fire function, with the C types of its
+    /// parameters, up to 6, and of its result. Fails if it is not there.
+    func bind(self, name: string, params: vec[string], result: string) -> func {}
+
+    /// Whether the library has `name`.
+    func has(self, name: string) -> bool {}
+
+    /// The path it was opened with.
+    func path(self) -> string {}
+
+    /// Closes the library: the functions that `bind` gave fail after this.
+    /// Closing it again does nothing.
+    func close(self) -> nil {}
+}
+
+/// Opens a library, by its path or by a name that the system knows.
+func open(path: string) -> Library {}
+
+/// The file name of a library in this system: `"libz.so"`, `"libz.dylib"` or
+/// `"z.dll"` for `"z"`.
+func library_name(name: string) -> string {}
+
+/// The size of a C type in bytes. `"void"` has none, which is an error.
+func sizeof(ctype: string) -> int {}
+
+/// A pointer to `size` new bytes, all 0. Give it back with `free`. Fails if
+/// `size` is 0.
+func alloc(size: int) -> uint {}
+
+/// Frees what came from `alloc` or `cstring`. Any other pointer is an error.
+func free(ptr: uint) -> nil {}
+
+/// A pointer to a copy of `text` that ends in NUL. Give it back with `free`.
+/// Fails if `text` has a NUL inside.
+func cstring(text: string) -> uint {}
+
+/// The string at `ptr`, up to its NUL, or `nil` if it is null. Fails if it is
+/// not UTF-8.
+func read_cstring(ptr: uint) -> string|nil {}
+
+/// The value of a C type at `ptr`, `offset` bytes after it.
+///
+/// Optional: `offset`.
+func read(ptr: uint, ctype: string, offset: int) -> any {}
+
+/// Writes `value` as a C type at `ptr`, `offset` bytes after it.
+///
+/// Optional: `offset`.
+func write(ptr: uint, ctype: string, value: any, offset: int) -> nil {}
+
+/// The `n` bytes at `ptr`.
+func read_bytes(ptr: uint, n: int) -> vec[byte] {}
+
+/// Copies `bytes` to `ptr`.
+func write_bytes(ptr: uint, bytes: vec[byte]) -> nil {}

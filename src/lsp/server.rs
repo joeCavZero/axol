@@ -11,9 +11,13 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::analyze::{AxolLspDiagnostic, AxolSeverity, analyze, log};
+use super::analyze::{AxolLspDiagnostic, AxolSeverity, MIN_STACK, analyze, isolated, log};
+use super::arguments::{AxolArguments, arguments};
+use super::complete::{AxolCompletion, AxolCompletionDocs, complete, file_docs};
+use super::features::{AxolHover, AxolLocation, AxolOutline, definition, hover, outline};
 use super::json::Json;
-use super::position::AxolLspPosition;
+use super::position::{AxolLspPosition, AxolLspRange};
+use super::resolve::AxolWorkspace;
 use super::transport::{read_message, write_message};
 
 /// How long without changes before checking.
@@ -96,6 +100,15 @@ struct AxolServer<W: Write> {
     /// Whether the editor can be asked to tell when files change on disk.
     can_watch: bool,
 
+    /// Whether the editor takes a parameter as a part of the signature, and not
+    /// only as a text to look for in it.
+    has_label_offsets: bool,
+
+    /// The documentation of the last list of what can be written, which the
+    /// editor asks for one by one, and the number of that list.
+    docs: Vec<AxolCompletionDocs>,
+    list: i64,
+
     /// By URI, exactly as the editor writes it.
     documents: BTreeMap<String, Document>,
 
@@ -110,6 +123,9 @@ impl<W: Write> AxolServer<W> {
             output,
             state: State::Starting,
             can_watch: false,
+            has_label_offsets: false,
+            docs: Vec::new(),
+            list: 0,
             documents: BTreeMap::new(),
             waiting: Vec::new(),
             start_at: Instant::now(),
@@ -198,6 +214,15 @@ impl<W: Write> AxolServer<W> {
                     "dynamicRegistration",
                 ]) == Some(&Json::Bool(true));
 
+                self.has_label_offsets = params.at(&[
+                    "capabilities",
+                    "textDocument",
+                    "signatureHelp",
+                    "signatureInformation",
+                    "parameterInformation",
+                    "labelOffsetSupport",
+                ]) == Some(&Json::Bool(true));
+
                 self.answer(id, capabilities())
             }
 
@@ -219,10 +244,148 @@ impl<W: Write> AxolServer<W> {
                 self.answer(id, Json::Null)
             }
 
+            (State::Running, "textDocument/hover") => {
+                let answer = self.look_at(params, |workspace, position| {
+                    hover(workspace, position?).map(|hover| hover_json(&hover))
+                });
+
+                self.answer(id, answer.unwrap_or(Json::Null))
+            }
+
+            (State::Running, "textDocument/definition") => {
+                let answer = self.look_at(params, |workspace, position| {
+                    definition(workspace, position?).map(|location| location_json(&location))
+                });
+
+                self.answer(id, answer.unwrap_or(Json::Null))
+            }
+
+            (State::Running, "textDocument/documentSymbol") => {
+                let answer = self.look_at(params, |workspace, _| {
+                    Some(outline_json(&outline(&workspace.file)))
+                });
+
+                self.answer(id, answer.unwrap_or(Json::Array(Vec::new())))
+            }
+
+            (State::Running, "textDocument/completion") => {
+                let trigger = params
+                    .at(&["context", "triggerCharacter"])
+                    .and_then(Json::as_str)
+                    .and_then(|trigger| trigger.chars().next());
+
+                let found = self.look(params, move |documents, uri, position| {
+                    complete(documents, uri, position?, trigger)
+                });
+
+                let Some(found) = found else {
+                    self.docs = Vec::new();
+                    return self.answer(id, Json::Null);
+                };
+
+                self.list += 1;
+
+                let items = found.items.iter().enumerate();
+
+                let answer = items
+                    .map(|(index, item)| completion_json(item, found.range, self.list, index))
+                    .collect();
+
+                self.docs = found.items.into_iter().map(|item| item.docs).collect();
+                self.answer(id, Json::Array(answer))
+            }
+
+            (State::Running, "completionItem/resolve") => {
+                let answer = self.with_docs(params);
+
+                self.answer(id, answer)
+            }
+
+            (State::Running, "textDocument/signatureHelp") => {
+                let found = self.look(params, |documents, uri, position| {
+                    arguments(documents, uri, position?)
+                });
+
+                let answer = found.map(|found| arguments_json(&found, self.has_label_offsets));
+
+                self.answer(id, answer.unwrap_or(Json::Null))
+            }
+
             (State::Running, _) => {
                 self.refuse(id, METHOD_NOT_FOUND, &format!("unknown method '{method}'"))
             }
         }
+    }
+
+    /// An item of the last list, as the editor sent it, with its documentation.
+    fn with_docs(&self, item: &Json) -> Json {
+        let number = |name: &str| match item.at(&["data", name]) {
+            Some(Json::Number(number)) => number.parse::<i64>().ok(),
+            _ => None,
+        };
+
+        let docs = number("index")
+            .filter(|_| number("list") == Some(self.list))
+            .and_then(|index| self.docs.get(usize::try_from(index).ok()?));
+
+        let docs = match docs {
+            Some(AxolCompletionDocs::Text(text)) => Some(text.clone()),
+
+            Some(AxolCompletionDocs::File(path)) => {
+                let path = path.clone();
+
+                isolated(MIN_STACK, move || file_docs(&path)).flatten()
+            }
+
+            Some(AxolCompletionDocs::None) | None => None,
+        };
+
+        match (item, docs) {
+            (Json::Object(fields), Some(docs)) => {
+                let mut fields = fields.clone();
+
+                fields.push(("documentation".to_string(), markdown(docs)));
+                Json::Object(fields)
+            }
+
+            _ => item.clone(),
+        }
+    }
+
+    /// `look`, with the files that the open one reaches.
+    fn look_at(
+        &self,
+        params: &Json,
+        answer: fn(&AxolWorkspace, Option<AxolLspPosition>) -> Option<Json>,
+    ) -> Option<Json> {
+        self.look(params, move |documents, uri, position| {
+            answer(&AxolWorkspace::new(documents, uri)?, position)
+        })
+    }
+
+    /// Answers a question about an open file, in a thread of its own. `None`
+    /// if there is nothing to say.
+    fn look<T: Send + 'static>(
+        &self,
+        params: &Json,
+        answer: impl FnOnce(&[(String, Arc<String>)], &str, Option<AxolLspPosition>) -> Option<T>
+        + Send
+        + 'static,
+    ) -> Option<T> {
+        let uri = params.at(&["textDocument", "uri"])?.as_str()?.to_string();
+        let position = read_position(params);
+
+        if !self.documents.contains_key(&uri) {
+            return None;
+        }
+
+        let documents: Vec<(String, Arc<String>)> = self
+            .documents
+            .iter()
+            .map(|(uri, document)| (uri.clone(), document.text.clone()))
+            .collect();
+
+        isolated(MIN_STACK, move || answer(&documents, &uri, position)).flatten()
     }
 
     fn notification(&mut self, method: &str, params: &Json) -> io::Result<()> {
@@ -417,6 +580,20 @@ fn capabilities() -> Json {
                         ("save", Json::Bool(true)),
                     ]),
                 ),
+                ("hoverProvider", Json::Bool(true)),
+                ("definitionProvider", Json::Bool(true)),
+                ("documentSymbolProvider", Json::Bool(true)),
+                (
+                    "completionProvider",
+                    Json::object([
+                        ("triggerCharacters", strings(&[":", ".", "\"", "/", "@"])),
+                        ("resolveProvider", Json::Bool(true)),
+                    ]),
+                ),
+                (
+                    "signatureHelpProvider",
+                    Json::object([("triggerCharacters", strings(&["(", ","]))]),
+                ),
             ]),
         ),
         (
@@ -429,7 +606,24 @@ fn capabilities() -> Json {
     ])
 }
 
-fn diagnostic_json(diagnostic: &AxolLspDiagnostic) -> Json {
+fn strings(texts: &[&str]) -> Json {
+    Json::Array(texts.iter().map(|text| Json::string(*text)).collect())
+}
+
+/// The `position` of a request; `None` if it makes no sense.
+fn read_position(params: &Json) -> Option<AxolLspPosition> {
+    let part = |name: &str| match params.at(&["position", name]) {
+        Some(Json::Number(number)) => number.parse().ok(),
+        _ => None,
+    };
+
+    Some(AxolLspPosition {
+        line: part("line")?,
+        character: part("character")?,
+    })
+}
+
+fn range_json(range: AxolLspRange) -> Json {
     let position = |position: AxolLspPosition| {
         Json::object([
             ("line", Json::number(position.line as i64)),
@@ -437,19 +631,143 @@ fn diagnostic_json(diagnostic: &AxolLspDiagnostic) -> Json {
         ])
     };
 
+    Json::object([
+        ("start", position(range.start)),
+        ("end", position(range.end)),
+    ])
+}
+
+fn hover_json(hover: &AxolHover) -> Json {
+    Json::object([
+        ("contents", markdown(hover.text.clone())),
+        ("range", range_json(hover.range)),
+    ])
+}
+
+fn markdown(text: String) -> Json {
+    Json::object([
+        ("kind", Json::string("markdown")),
+        ("value", Json::string(text)),
+    ])
+}
+
+/// The item `index` of the list `list`, which replaces what is in `range`. Its
+/// documentation is not there: see `AxolServer::with_docs`.
+fn completion_json(item: &AxolCompletion, range: AxolLspRange, list: i64, index: usize) -> Json {
+    let mut fields = vec![
+        ("label", Json::string(item.label.clone())),
+        ("kind", Json::number(item.kind as i64)),
+        (
+            "sortText",
+            Json::string(format!("{}{}", item.group as i64, item.label)),
+        ),
+        (
+            "textEdit",
+            Json::object([
+                ("range", range_json(range)),
+                ("newText", Json::string(item.label.clone())),
+            ]),
+        ),
+        (
+            "data",
+            Json::object([
+                ("list", Json::number(list)),
+                ("index", Json::number(index as i64)),
+            ]),
+        ),
+    ];
+
+    if !item.detail.is_empty() {
+        fields.push(("detail", Json::string(item.detail.clone())));
+    }
+
+    // Next to the name, in the editors that have it.
+    if !(item.arguments.is_empty() && item.owners.is_empty()) {
+        fields.push((
+            "labelDetails",
+            Json::object([
+                ("detail", Json::string(item.arguments.clone())),
+                ("description", Json::string(item.owners.clone())),
+            ]),
+        ));
+    }
+
+    Json::Object(
+        fields
+            .into_iter()
+            .map(|(name, value)| (name.to_string(), value))
+            .collect(),
+    )
+}
+
+fn arguments_json(found: &AxolArguments, has_label_offsets: bool) -> Json {
+    let units = |text: &str| text.encode_utf16().count() as i64;
+
+    // Where each parameter is in `name(a: int, b...)`.
+    let mut start = units(&found.name) + 1;
+
+    let params = found.signature.params.iter().map(|param| {
+        let end = start + units(param);
+
+        let label = if has_label_offsets {
+            Json::Array(vec![Json::number(start), Json::number(end)])
+        } else {
+            Json::string(param.clone())
+        };
+
+        start = end + 2;
+        Json::object([("label", label)])
+    });
+
+    let params = Json::Array(params.collect());
+    let label = format!("{}{}", found.name, found.signature.text());
+
+    let mut signature = vec![
+        ("label".to_string(), Json::string(label)),
+        ("parameters".to_string(), params),
+    ];
+
+    if let Some(docs) = &found.docs {
+        signature.push(("documentation".to_string(), markdown(docs.clone())));
+    }
+
+    Json::object([
+        ("signatures", Json::Array(vec![Json::Object(signature)])),
+        ("activeSignature", Json::number(0)),
+        ("activeParameter", Json::number(found.active as i64)),
+    ])
+}
+
+fn location_json(location: &AxolLocation) -> Json {
+    Json::object([
+        ("uri", Json::string(location.uri.clone())),
+        ("range", range_json(location.range)),
+    ])
+}
+
+/// The tree has a limit of levels, so this may be recursive.
+fn outline_json(symbols: &[AxolOutline]) -> Json {
+    let symbols = symbols.iter().map(|symbol| {
+        Json::object([
+            ("name", Json::string(symbol.name.clone())),
+            ("kind", Json::number(symbol.kind as i64)),
+            ("range", range_json(symbol.range)),
+            ("selectionRange", range_json(symbol.name_range)),
+            ("children", outline_json(&symbol.children)),
+        ])
+    });
+
+    Json::Array(symbols.collect())
+}
+
+fn diagnostic_json(diagnostic: &AxolLspDiagnostic) -> Json {
     let severity = match diagnostic.severity {
         AxolSeverity::Error => 1,
         AxolSeverity::Warning => 2,
     };
 
     Json::object([
-        (
-            "range",
-            Json::object([
-                ("start", position(diagnostic.range.start)),
-                ("end", position(diagnostic.range.end)),
-            ]),
-        ),
+        ("range", range_json(diagnostic.range)),
         ("severity", Json::number(severity)),
         ("source", Json::string("axol")),
         ("message", Json::string(diagnostic.message.clone())),

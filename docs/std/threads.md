@@ -27,6 +27,11 @@ func main() {
 | `yield()`           | lets the other threads run                                    |
 | `sleep(ms)`         | stops the current thread for at least `ms` milliseconds       |
 
+- `spawn` takes a function: one of yours, a `func(...) { ... }` or one of the std,
+  such as `io:println`. A type is not one, even if `T(...)` creates objects: write
+  `threads:spawn(func(x) { return T(x); }, 1)`.
+- `ms` is an `int` or a `uint`. A negative one is an error.
+
 When `main` returns, the program ends, and the threads still running are
 abandoned.
 

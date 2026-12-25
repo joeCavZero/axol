@@ -1,0 +1,19 @@
+//! Names that every file has, with no import.
+
+/// The module at `path`: `"io"` is one of the std, `"/shapes"` a file or folder
+/// from the root of the project, and `"@name"` a library.
+///
+/// Fails if there is none, or if this file cannot import it.
+func import(path: string) -> mod {}
+
+/// Fails with `value` as the message of the error. It never returns: a `try`
+/// around a call catches it.
+func throw(value: string|int|uint|byte|f32|f64) -> nil {}
+
+/// Whether the type of `value` is `of`: `x is string`. For a type of yours, it
+/// must declare `var __type = Point;`. Nothing is `any`.
+oper is(value: any, of: type) -> bool {}
+
+/// Whether `value` has every member that `of` declares, or that any type of a
+/// `vec` does: `x impls Shape`. Everything impls `any`.
+oper impls(value: any, of: type|vec[type]) -> bool {}

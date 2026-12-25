@@ -1,0 +1,320 @@
+//! The methods of the values that are not objects of your types, and those that
+//! your types have when they do not declare the name. Fire does not let a type
+//! be called `vec` or `string`, so each has a similar name here.
+
+/// A `vec`. An index that is not there is an error, and so is changing a frozen
+/// one.
+type Vec {
+    /// How many items it has.
+    func len(self) -> int {}
+
+    /// Whether it has no items.
+    func is_empty(self) -> bool {}
+
+    /// The first item, or `nil` if it is empty.
+    func first(self) -> any {}
+
+    /// The last item, or `nil` if it is empty.
+    func last(self) -> any {}
+
+    /// Adds an item to the end.
+    func push(self, item: any) -> nil {}
+
+    /// Puts an item at `index`, before the one that is there. `index` may be
+    /// `len()`: the end.
+    func insert(self, index: int, item: any) -> nil {}
+
+    /// Removes all the items.
+    func clear(self) -> nil {}
+
+    /// Adds the items of `other` to the end.
+    func extend(self, other: vec) -> nil {}
+
+    /// Sorts the vector itself: numbers of one type, or strings.
+    func sort(self) -> nil {}
+
+    /// Sorts the vector itself. `f(a, b)` says, with a `bool`, whether `a` comes
+    /// before `b`.
+    ///
+    /// `extras` go to every call of `f`, after its own arguments.
+    func sort_by(self, f: func|type, extras...: any) -> nil {}
+
+    /// Puts the items of the vector itself in reverse order.
+    func reverse(self) -> nil {}
+
+    /// Removes the last item and gives it, or `nil` if it is empty.
+    func pop(self) -> any {}
+
+    /// Removes the item at `index` and gives it.
+    func remove(self, index: int) -> any {}
+
+    /// A new vector with the items from `start` up to, but not including, `end`.
+    func slice(self, start: int, end: int) -> vec {}
+
+    /// A new vector with the same items, not frozen.
+    func copy(self) -> vec {}
+
+    /// A new vector with the items of this one and then those of `other`.
+    func concat(self, other: vec) -> vec {}
+
+    /// The items as one string, with `sep` between them. Fails if one is not a
+    /// string.
+    func join(self, sep: string) -> string {}
+
+    /// Whether it has `item`. Objects are the same only if they are the same one:
+    /// `__equal` is not used.
+    func contains(self, item: any) -> bool {}
+
+    /// Where the first `item` is, or `nil` if it is not there. It compares as
+    /// `contains` does.
+    func index_of(self, item: any) -> int|nil {}
+
+    /// The total of numbers of one type; `0` if it is empty.
+    func sum(self) -> int|uint|byte|f32|f64 {}
+
+    /// The smallest of numbers of one type, or `nil` if it is empty.
+    func min(self) -> int|uint|byte|f32|f64|nil {}
+
+    /// The largest of numbers of one type, or `nil` if it is empty.
+    func max(self) -> int|uint|byte|f32|f64|nil {}
+
+    /// A new vector with what `f(item)` gives for each item.
+    ///
+    /// `extras` go to every call of `f`, after its own arguments.
+    func transform(self, f: func|type, extras...: any) -> vec {}
+
+    /// A new vector with the items for which `f(item)` is `true`.
+    ///
+    /// `extras` go to every call of `f`, after its own arguments.
+    func filter(self, f: func|type, extras...: any) -> vec {}
+
+    /// Goes over the items with `f(accumulated, item)`, starting with `initial`,
+    /// and gives the last result.
+    ///
+    /// `extras` go to every call of `f`, after its own arguments.
+    func reduce(self, initial: any, f: func|type, extras...: any) -> any {}
+
+    /// Whether `f(item)` is `true` for at least one item.
+    ///
+    /// `extras` go to every call of `f`, after its own arguments.
+    func some(self, f: func|type, extras...: any) -> bool {}
+
+    /// Whether `f(item)` is `true` for all the items.
+    ///
+    /// `extras` go to every call of `f`, after its own arguments.
+    func all(self, f: func|type, extras...: any) -> bool {}
+
+    /// The first item for which `f(item)` is `true`, or `nil`.
+    ///
+    /// `extras` go to every call of `f`, after its own arguments.
+    func find(self, f: func|type, extras...: any) -> any {}
+
+    /// Makes it, and what is in it, impossible to change. Gives the vector
+    /// itself.
+    func freeze(self) -> vec {}
+
+    /// Whether it was frozen.
+    func is_frozen(self) -> bool {}
+}
+
+/// A `string`. Positions are counted in characters, not in bytes, and one that
+/// is not there is an error.
+type String {
+    /// How many characters it has.
+    func len(self) -> int {}
+
+    /// How many bytes it has in UTF-8.
+    func byte_len(self) -> int {}
+
+    /// Whether it has no characters.
+    func is_empty(self) -> bool {}
+
+    /// The string in upper case.
+    func upper(self) -> string {}
+
+    /// The string in lower case.
+    func lower(self) -> string {}
+
+    /// The string without spaces and line endings at both ends.
+    func trim(self) -> string {}
+
+    /// The string without spaces and line endings at the start.
+    func trim_start(self) -> string {}
+
+    /// The string without spaces and line endings at the end.
+    func trim_end(self) -> string {}
+
+    /// The characters in reverse order.
+    func reverse(self) -> string {}
+
+    /// Whether it starts with `text`.
+    func starts_with(self, text: string) -> bool {}
+
+    /// Whether it ends with `text`.
+    func ends_with(self, text: string) -> bool {}
+
+    /// Whether `text` is somewhere in it.
+    func contains(self, text: string) -> bool {}
+
+    /// The character where the first `text` starts, or `nil`.
+    func find(self, text: string) -> int|nil {}
+
+    /// The character where the last `text` starts, or `nil`.
+    func rfind(self, text: string) -> int|nil {}
+
+    /// The string with `to` in place of every `from`, which cannot be empty.
+    func replace(self, from: string, to: string) -> string {}
+
+    /// The parts between each `sep`, which cannot be empty: for that, use
+    /// `chars`.
+    func split(self, sep: string) -> vec[string] {}
+
+    /// The lines, without their line endings.
+    func lines(self) -> vec[string] {}
+
+    /// The parts between spaces and line endings, never empty.
+    func words(self) -> vec[string] {}
+
+    /// The string `n` times.
+    func repeat(self, n: int) -> string {}
+
+    /// The characters from `start` up to, but not including, `end`.
+    func slice(self, start: int, end: int) -> string {}
+
+    /// The string with `fill`, one character, before it until it has `width`
+    /// characters.
+    func pad_start(self, width: int, fill: string) -> string {}
+
+    /// The string with `fill`, one character, after it until it has `width`
+    /// characters.
+    func pad_end(self, width: int, fill: string) -> string {}
+
+    /// The characters, each one a string.
+    func chars(self) -> vec[string] {}
+
+    /// The bytes of the string in UTF-8.
+    func bytes(self) -> vec[byte] {}
+
+    /// The number in the string, or `nil` if it is not an `int`. Spaces are not
+    /// skipped.
+    func parse_int(self) -> int|nil {}
+
+    /// The number in the string, or `nil` if it is not a `uint`. Spaces are not
+    /// skipped.
+    func parse_uint(self) -> uint|nil {}
+
+    /// The number in the string, or `nil` if it is not one. Spaces are not
+    /// skipped.
+    func parse_float(self) -> f64|nil {}
+
+    /// The string itself: strings never change.
+    func freeze(self) -> string {}
+
+    /// Always `true`: strings never change.
+    func is_frozen(self) -> bool {}
+}
+
+/// A `map`. Changing a frozen one is an error.
+type Map {
+    /// How many entries it has.
+    func len(self) -> int {}
+
+    /// Whether it has `key`.
+    func has(self, key: any) -> bool {}
+
+    /// A new vector with the keys, in the order they were added.
+    func keys(self) -> vec {}
+
+    /// A new vector with the values, in the order their keys were added.
+    func values(self) -> vec {}
+
+    /// The value of `key`, or `default` if it is not there: `nil`, if not given.
+    ///
+    /// Optional: `default`.
+    func get(self, key: any, default: any) -> any {}
+
+    /// Whether it has no entries.
+    func is_empty(self) -> bool {}
+
+    /// Removes `key` and says whether it was there.
+    func remove(self, key: any) -> bool {}
+
+    /// Removes all the entries.
+    func clear(self) -> nil {}
+
+    /// Adds the entries of `other`, whose values win when a key is in both.
+    func merge(self, other: map) -> nil {}
+
+    /// A new map with the same entries, not frozen.
+    func copy(self) -> map {}
+
+    /// Makes it, and what is in it, impossible to change. Gives the map itself.
+    func freeze(self) -> map {}
+
+    /// Whether it was frozen.
+    func is_frozen(self) -> bool {}
+}
+
+/// An object of any type. A field or method that the type declares wins over
+/// these.
+type Object {
+    /// How many fields it has, without its methods.
+    func len(self) -> int {}
+
+    /// The names of its fields in alphabetical order, without its methods.
+    func keys(self) -> vec[string] {}
+
+    /// Makes it, and what is in it, impossible to change. Gives the object
+    /// itself.
+    func freeze(self) -> any {}
+
+    /// Whether it was frozen.
+    func is_frozen(self) -> bool {}
+}
+
+/// A type. A member that it declares wins over these.
+type Type {
+    /// How many names it declares.
+    func len(self) -> int {}
+
+    /// The names it declares, in alphabetical order.
+    func keys(self) -> vec[string] {}
+}
+
+/// A module, or a `mod`: `io.keys()`.
+type Module {
+    /// How many names it declares.
+    func len(self) -> int {}
+
+    /// The names it declares, in alphabetical order.
+    func keys(self) -> vec[string] {}
+}
+
+/// A `thread`, from `threads:spawn`.
+type Thread {
+    /// Waits for the thread to end and gives what it returned: `nil` if it was
+    /// cancelled. If it failed, so does this.
+    func join(self) -> any {}
+
+    /// What the thread returned, without waiting, or `default` if there is
+    /// nothing yet: `nil`, if not given. If it failed, so does this.
+    ///
+    /// Optional: `default`.
+    func get(self, default: any) -> any {}
+
+    /// `"running"`, `"sleeping"`, `"waiting"`, `"paused"`, `"finished"`,
+    /// `"failed"` or `"cancelled"`.
+    func state(self) -> string {}
+
+    /// Whether it ended: finished, failed or cancelled.
+    func is_finished(self) -> bool {}
+
+    /// Stops the thread until `resume`.
+    func pause(self) -> nil {}
+
+    /// Lets a paused thread go on.
+    func resume(self) -> nil {}
+
+    /// Ends the thread for good, without a value.
+    func cancel(self) -> nil {}
+}

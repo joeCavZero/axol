@@ -38,7 +38,8 @@ Every call blocks every Fire thread until the disk answers.
 `fs:Metadata` has `size` (`int`, bytes), `is_file`, `is_dir`, `readonly`
 and `modified_ms` (`int` ms since the epoch, or `nil` if the platform does
 not record it), all about what a link points to, and `is_symlink`, about
-`p` itself.
+`p` itself. So the metadata of a broken link, one that points to nothing, is an
+error, and `exists` is `false` for it.
 
 ## Directories and moving
 
@@ -69,7 +70,7 @@ not record it), all about what a link points to, and `is_symlink`, about
 |-------------------|-----------------------------------------------------------------------|
 | `read_line()`     | the next line without `\n` / `\r\n`, or `nil` at the end              |
 | `read_all()`      | the rest of the file as a string                                      |
-| `read_bytes(n)`   | up to `n` bytes as a `vec` of `byte`, or `nil` at the end             |
+| `read_bytes(n)`   | up to `n` bytes as a `vec` of `byte`, or `nil` at the end. With `n` 0, always an empty vec |
 | `write(s)`        | writes `s` at the current position                                    |
 | `write_bytes(v)`  | writes bytes                                                          |
 | `flush()`         | pushes written data to the system                                     |
@@ -78,8 +79,11 @@ not record it), all about what a link points to, and `is_symlink`, about
 | `path()`          | the path it was opened with                                           |
 | `close()`         | closes it; closing twice does nothing                                 |
 
+`read_line` and `read_all` fail if the text is not UTF-8: use `read_bytes`.
+
 Reading a file opened for writing (or the other way around) is an error that
-names the mode. Using a closed file is an error. A file that is never closed
+names the mode. Using a closed file is an error, even to ask for its `path()`:
+only `close()` still works. A file that is never closed
 stays open until the program ends.
 
 ```fire

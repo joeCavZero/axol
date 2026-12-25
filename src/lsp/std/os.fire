@@ -1,0 +1,43 @@
+//! The system, the environment and the arguments of the program.
+
+/// The system: `"linux"`, `"macos"`, `"windows"`...
+func name() -> string {}
+
+/// The kind of system: `"unix"` or `"windows"`.
+func family() -> string {}
+
+/// The processor: `"x86_64"`, `"aarch64"`...
+func arch() -> string {}
+
+/// The value of an environment variable, or `nil` if it is not set. Fails if it
+/// is not UTF-8.
+func env(name: string) -> string|nil {}
+
+/// Sets an environment variable, for this process and those it starts. Fails if
+/// `name` is empty or has a `=`, or if there is a NUL in either.
+func set_env(name: string, value: string) -> nil {}
+
+/// Removes an environment variable. It may not be set. Fails if `name` is empty
+/// or has a `=` or a NUL.
+func remove_env(name: string) -> nil {}
+
+/// The environment variables, by name. Those that are not UTF-8 are left out.
+func envs() -> map[string -> string] {}
+
+/// The folder where relative paths start.
+func current_dir() -> string {}
+
+/// Changes the folder where relative paths start.
+func set_current_dir(path: string) -> nil {}
+
+/// The folder of the user, or `nil` if the environment does not say.
+func home_dir() -> string|nil {}
+
+/// The folder for temporary files.
+func temp_dir() -> string {}
+
+/// How many threads of the system can run at once, at least 1.
+func cpu_count() -> int {}
+
+/// The arguments given to the program.
+func args() -> vec[string] {}

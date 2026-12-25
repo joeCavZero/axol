@@ -39,7 +39,7 @@ A program with a single thread can simply use the blocking calls.
 | `resolve(host)`             | `vec` of the IP addresses of `host` (strings); an error if it does not resolve |
 | `is_ip(s)`                  | `bool`: an IPv4 or IPv6 address (no port, no brackets)              |
 | `is_ipv4(s)`, `is_ipv6(s)`  | `bool`                                                              |
-| `connect(addr, timeout_ms?)`| a `net:TcpStream`; tries each address `addr` resolves to, each for at most `timeout_ms` when given |
+| `connect(addr, timeout_ms?)`| a `net:TcpStream`; tries each address `addr` resolves to, each for at most `timeout_ms` when given (more than 0) |
 | `listen(addr)`              | a `net:TcpListener`                                                 |
 | `bind(addr)`                | a `net:UdpSocket`                                                   |
 
@@ -58,7 +58,7 @@ A program with a single thread can simply use the blocking calls.
 |--------------------|------------------------------------------------------------------------|
 | `read(max)`        | waits and returns up to `max` bytes (`vec` of `byte`), or `nil` once the other side has closed |
 | `try_read(max)`    | bytes already received, an **empty vec** if none yet, or `nil` once the other side has closed |
-| `read_line()`      | waits for a line and returns it without `\n` / `\r\n`, or `nil` at the end |
+| `read_line()`      | waits for a line and returns it without `\n` / `\r\n`, or `nil` at the end; a line that is not UTF-8 is an error |
 | `write(s)`         | sends the whole string                                                 |
 | `write_bytes(v)`   | sends every byte                                                       |
 | `local_addr()`     | this side's address                                                    |
@@ -66,16 +66,21 @@ A program with a single thread can simply use the blocking calls.
 | `shutdown()`       | ends both directions: the other side reads the end of the stream       |
 | `close()`          | closes the connection                                                  |
 
-Fire vectors have no length; to tell an empty `try_read` result apart,
-walk it:
+`max` must be greater than 0. One call returns at most 1 MiB, even with a
+larger `max`, and often less than what the other side sent: read in a loop
+until you have it all.
+
+The three results of `try_read` are told apart with `nil` and `is_empty()`:
 
 ```fire
-func is_empty(v) {
-    for each _ in v {
-        return false;
-    }
+const data = stream.try_read(1024);
 
-    return true;
+if data == nil {
+    io:println("the other side closed");
+} else if data.is_empty() {
+    threads:yield();    // nothing yet
+} else {
+    io:println("got", data.len(), "bytes");
 }
 ```
 
@@ -90,6 +95,10 @@ func is_empty(v) {
 | `close()`              | closes it                                                       |
 
 `net:Packet` has `data` (`vec` of `byte`) and `addr` (the sender, string).
+
+`max` must be greater than 0, and more than 65536 counts as 65536, which any UDP
+packet fits in. What is past `max` bytes in a packet is lost: the next call
+returns the next packet.
 
 ## Handles
 

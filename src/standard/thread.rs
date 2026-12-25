@@ -60,6 +60,11 @@ pub fn methods() -> [(&'static str, AxolNativeFunction); 7] {
 /// `threads:spawn(f, args...)`: runs `f(args...)` in a new thread and returns
 /// the thread.
 fn spawn(ctx: &mut FireNativeFunctionCallContext) -> Result<FireBindedCell, FireError> {
+    match expect_args_at_least(ctx, "threads:spawn", 1) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+
     let function_ptr = match ctx.get_arg_cell(0).map(|cell| cell.value()) {
         Some(FireCell::Reference(ptr)) => *ptr,
 
@@ -114,6 +119,11 @@ fn yield_now(ctx: &mut FireNativeFunctionCallContext) -> Result<FireBindedCell, 
 /// `threads:sleep(ms)`: suspends the current thread for at least `ms`
 /// milliseconds (a non-negative `int` or a `uint`).
 fn sleep(ctx: &mut FireNativeFunctionCallContext) -> Result<FireBindedCell, FireError> {
+    match expect_args(ctx, "threads:sleep", 1) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+
     let millis = match ctx.get_arg_cell(0).map(|cell| cell.value()) {
         Some(FireCell::Int(value)) => {
             if *value < 0 {
@@ -127,15 +137,9 @@ fn sleep(ctx: &mut FireNativeFunctionCallContext) -> Result<FireBindedCell, Fire
 
         Some(FireCell::Uint(value)) => *value as u64,
 
-        Some(_) => {
+        _ => {
             return Err(FireError::CannotCallValue(
                 "threads:sleep() expected int milliseconds".into(),
-            ));
-        }
-
-        None => {
-            return Err(FireError::CannotCallValue(
-                "threads:sleep() expected milliseconds".into(),
             ));
         }
     };
@@ -158,7 +162,6 @@ fn sleep(ctx: &mut FireNativeFunctionCallContext) -> Result<FireBindedCell, Fire
 // ======================
 
 /// The thread the method was called on (`arg 0`).
-///
 fn receiver(ctx: &FireNativeFunctionCallContext, method: &str) -> Result<FireHeapPtr, FireError> {
     let ptr = match ctx.get_arg_cell(0).map(|cell| cell.value()) {
         Some(FireCell::Reference(ptr)) => *ptr,
@@ -178,6 +181,17 @@ fn receiver(ctx: &FireNativeFunctionCallContext, method: &str) -> Result<FireHea
         ))),
 
         None => Err(FireError::ThreadNotFound(ptr)),
+    }
+}
+
+/// `receiver` for a method that takes no arguments.
+fn only_receiver(
+    ctx: &FireNativeFunctionCallContext,
+    method: &str,
+) -> Result<FireHeapPtr, FireError> {
+    match expect_method_args(ctx, method, 0) {
+        Ok(()) => receiver(ctx, method),
+        Err(e) => Err(e),
     }
 }
 
@@ -215,7 +229,7 @@ fn is_done(state: &FireThreadState) -> bool {
 /// `t.pause()`: stops scheduling the thread until `t.resume()`. No effect on
 /// a thread that is done.
 fn pause(ctx: &mut FireNativeFunctionCallContext) -> Result<FireBindedCell, FireError> {
-    let ptr = match receiver(ctx, "pause") {
+    let ptr = match only_receiver(ctx, "pause") {
         Ok(ptr) => ptr,
         Err(e) => return Err(e),
     };
@@ -235,7 +249,7 @@ fn pause(ctx: &mut FireNativeFunctionCallContext) -> Result<FireBindedCell, Fire
 
 /// `t.resume()`: schedules a paused thread again. No effect otherwise.
 fn resume(ctx: &mut FireNativeFunctionCallContext) -> Result<FireBindedCell, FireError> {
-    let ptr = match receiver(ctx, "resume") {
+    let ptr = match only_receiver(ctx, "resume") {
         Ok(ptr) => ptr,
         Err(e) => return Err(e),
     };
@@ -256,7 +270,7 @@ fn resume(ctx: &mut FireNativeFunctionCallContext) -> Result<FireBindedCell, Fir
 /// `t.cancel()`: the thread never runs again. No effect on a thread that is
 /// done.
 fn cancel(ctx: &mut FireNativeFunctionCallContext) -> Result<FireBindedCell, FireError> {
-    let ptr = match receiver(ctx, "cancel") {
+    let ptr = match only_receiver(ctx, "cancel") {
         Ok(ptr) => ptr,
         Err(e) => return Err(e),
     };
@@ -277,7 +291,7 @@ fn cancel(ctx: &mut FireNativeFunctionCallContext) -> Result<FireBindedCell, Fir
 /// `t.state()`: `"running"`, `"finished"`, `"paused"`, `"waiting"`,
 /// `"cancelled"`, `"failed"` or `"sleeping"`.
 fn state(ctx: &mut FireNativeFunctionCallContext) -> Result<FireBindedCell, FireError> {
-    let ptr = match receiver(ctx, "state") {
+    let ptr = match only_receiver(ctx, "state") {
         Ok(ptr) => ptr,
         Err(e) => return Err(e),
     };
@@ -302,7 +316,7 @@ fn state(ctx: &mut FireNativeFunctionCallContext) -> Result<FireBindedCell, Fire
 /// `t.is_finished()`: whether the thread is done (finished, failed or
 /// cancelled), so a polling loop never waits forever on a failed thread.
 fn is_finished(ctx: &mut FireNativeFunctionCallContext) -> Result<FireBindedCell, FireError> {
-    let ptr = match receiver(ctx, "is_finished") {
+    let ptr = match only_receiver(ctx, "is_finished") {
         Ok(ptr) => ptr,
         Err(e) => return Err(e),
     };
@@ -320,7 +334,7 @@ fn is_finished(ctx: &mut FireNativeFunctionCallContext) -> Result<FireBindedCell
 /// again later, so nothing before it may have an effect that can't be
 /// repeated.
 fn join(ctx: &mut FireNativeFunctionCallContext) -> Result<FireBindedCell, FireError> {
-    let ptr = match receiver(ctx, "join") {
+    let ptr = match only_receiver(ctx, "join") {
         Ok(ptr) => ptr,
         Err(e) => return Err(e),
     };
@@ -387,6 +401,11 @@ fn schedule(ctx: &mut FireNativeFunctionCallContext, ptr: FireHeapPtr) {
 /// `t.get()` / `t.get(default)`: the thread's return value, `default` (or
 /// `nil`) while it has none, or its error if it failed.
 fn get(ctx: &mut FireNativeFunctionCallContext) -> Result<FireBindedCell, FireError> {
+    match expect_method_args_range(ctx, "get", 0, 1) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+
     let ptr = match receiver(ctx, "get") {
         Ok(ptr) => ptr,
         Err(e) => return Err(e),
