@@ -132,7 +132,7 @@ impl AxolInstaller {
     /// `dir` is the folder of the project's `axol.toml`. Also deletes what
     /// interrupted downloads left there.
     pub fn new(dir: &Path, download: bool) -> Result<Self, String> {
-        let dir = match fs::canonicalize(dir) {
+        let dir = match crate::project::canonicalize(dir) {
             Ok(dir) => dir,
             Err(e) => return Err(format!("failed to open '{}': {e}", dir.to_string_lossy())),
         };
@@ -263,7 +263,7 @@ impl AxolInstaller {
                 let library = match source {
                     AxolDependencySource::Path(path) => {
                         let path = dir.join(path);
-                        let path = fs::canonicalize(&path).unwrap_or(path);
+                        let path = crate::project::canonicalize(&path).unwrap_or(path);
 
                         if !path.join(MANIFEST).is_file() {
                             return Err(format!(

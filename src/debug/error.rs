@@ -93,7 +93,7 @@ impl FireErrorSources {
             None => path.clone(),
         };
 
-        relative.to_string_lossy().into_owned()
+        crate::project::shown_path(&relative)
     }
 
     /// The source of `id`, read once.

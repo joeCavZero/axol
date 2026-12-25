@@ -1,7 +1,6 @@
 //! The diagnostics of one open file: which rules apply where it is, and the
 //! check itself, which must never take the server down.
 
-use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -456,7 +455,7 @@ fn is_checked_with_project(opened: &Path, path: &Path, package: &AxolPackage) ->
         || opened
             .ancestors()
             .skip(1)
-            .filter_map(|folder| fs::canonicalize(folder).ok())
+            .filter_map(|folder| crate::project::canonicalize(folder).ok())
             .any(|folder| folders.contains(&&folder))
 }
 
@@ -466,7 +465,7 @@ fn is_downloaded(path: &Path) -> bool {
 
 /// The canonical path of a file that may not be on disk yet.
 pub fn canonical(path: &Path) -> PathBuf {
-    fs::canonicalize(path).unwrap_or_else(|_| canonical_folder(path))
+    crate::project::canonicalize(path).unwrap_or_else(|_| canonical_folder(path))
 }
 
 /// `path` with its folder canonical, but not its own name. The folder may not

@@ -220,7 +220,7 @@ mod tests {
 
     fn folder(url: &str) -> Result<String, String> {
         AxolOrigin::new(url, &AxolGitReference::Version("v1".into()))
-            .map(|origin| origin.folder(COMMIT).to_string_lossy().into_owned())
+            .map(|origin| origin.folder(COMMIT).to_string_lossy().replace('\\', "/"))
     }
 
     #[test]

@@ -93,7 +93,7 @@ fn invalid_env_name_is_an_error() {
 #[test]
 fn current_dir_changes() {
     let dir = temp_dir("os_cwd_target");
-    let canonical = std::fs::canonicalize(&dir).unwrap();
+    let canonical = axol::project::canonicalize(&dir).unwrap();
     let target = canonical.to_string_lossy().into_owned();
 
     let source = program(

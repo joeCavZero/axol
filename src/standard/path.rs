@@ -275,11 +275,10 @@ fn absolute(ctx: &mut FireNativeFunctionCallContext) -> Result<FireBindedCell, F
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
     #[test]
     fn normalize_cases() {
         let cases = [

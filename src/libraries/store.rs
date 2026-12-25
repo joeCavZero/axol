@@ -224,13 +224,18 @@ pub(super) fn unique_name() -> String {
 /// Checks a downloaded library, still with its `.git`, without running any
 /// of its code.
 pub fn check_library(dir: &Path) -> Result<(), String> {
-    let dir = match fs::canonicalize(dir) {
+    let dir = match crate::project::canonicalize(dir) {
         Ok(dir) => dir,
         Err(e) => return Err(format!("failed to open '{}': {e}", dir.to_string_lossy())),
     };
 
     // Paths are shown from the library's folder: this one is temporary.
-    let shown = |problem: String| problem.replace(&format!("{}/", dir.to_string_lossy()), "");
+    let shown = |problem: String| {
+        problem.replace(
+            &format!("{}{}", dir.to_string_lossy(), std::path::MAIN_SEPARATOR),
+            "",
+        )
+    };
 
     // Before anything is read through a link.
     match check_links(&dir, &dir) {
@@ -315,7 +320,7 @@ fn check_links(root: &Path, dir: &Path) -> Result<(), String> {
             return Err(format!("symbolic link '{shown}' leads out of the library"));
         }
 
-        match fs::canonicalize(&path) {
+        match crate::project::canonicalize(&path) {
             Ok(real) if real.starts_with(root) && !real.starts_with(root.join(".git")) => {}
             Ok(_) => return Err(format!("symbolic link '{shown}' leads out of the library")),
             // Where it would lead can't be checked.

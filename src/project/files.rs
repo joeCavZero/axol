@@ -66,7 +66,7 @@ impl<'a> AxolFileSearch<'a> {
     }
 
     fn add_dir(&mut self, dir: &Path) {
-        let dir = match fs::canonicalize(dir) {
+        let dir = match crate::project::canonicalize(dir) {
             Ok(dir) => dir,
             Err(e) => return self.unreadable(dir, &e),
         };
@@ -98,7 +98,7 @@ impl<'a> AxolFileSearch<'a> {
     }
 
     fn add_file(&mut self, file: &Path) {
-        let file = match fs::canonicalize(file) {
+        let file = match crate::project::canonicalize(file) {
             Ok(file) => file,
             Err(e) => return self.unreadable(file, &e),
         };

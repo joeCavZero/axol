@@ -91,7 +91,7 @@ fn metadata_sees_symlinks() {
     std::os::unix::fs::symlink(dir.join("target.txt"), dir.join("link.txt")).unwrap();
 
     let link = dir.join("link.txt").to_string_lossy().into_owned();
-    let target = std::fs::canonicalize(dir.join("target.txt"))
+    let target = axol::project::canonicalize(dir.join("target.txt"))
         .unwrap()
         .to_string_lossy()
         .into_owned();
@@ -146,7 +146,7 @@ fn create_dir_twice_is_an_error() {
     );
 
     assert!(err.contains("fs:create_dir() failed to create '"), "{err}");
-    assert!(err.contains("File exists"), "{err}");
+    assert!(err.contains("(os error "), "{err}");
 }
 
 #[test]
@@ -187,9 +187,7 @@ fn missing_file_error_names_the_path() {
     );
 
     assert!(
-        err.contains(
-            "fs:read() failed to read '/definitely/missing.txt': No such file or directory"
-        ),
+        err.contains("fs:read() failed to read '/definitely/missing.txt': "),
         "{err}"
     );
 }

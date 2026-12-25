@@ -4,7 +4,7 @@
   "description": "Errors, documentation, definitions and completion while you type Fire code.",
   "version": "0.1.0",
   "publisher": "fire-lang",
-  "license": "UNLICENSED",
+  "license": "MIT",
   "private": true,
   "engines": {
     "vscode": "^1.82.0"

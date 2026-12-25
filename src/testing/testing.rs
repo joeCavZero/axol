@@ -77,7 +77,7 @@ pub fn run_tests(project: &AxolProject, filter: Option<&str>) -> Result<AxolTest
 
     for problem in problems {
         let path = problem.path.strip_prefix(&package.dir);
-        let name = path.unwrap_or(&problem.path).to_string_lossy();
+        let name = crate::project::shown_path(path.unwrap_or(&problem.path));
 
         summary.add(&name, Err(format_message(&problem.message)));
     }

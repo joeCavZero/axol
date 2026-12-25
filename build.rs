@@ -18,6 +18,8 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::PathBuf;
 
+const WINDOWS_STACK: usize = 8 * 1024 * 1024;
+
 const RETURNS: [char; 4] = ['V', 'I', 'D', 'S'];
 
 fn combinations(len: usize, classes: &[char]) -> Vec<String> {
@@ -58,6 +60,17 @@ fn accessor(class: char) -> &'static str {
 
 fn main() {
     println!("cargo::rerun-if-changed=build.rs");
+
+    // Windows gives the main thread 1 MB, and the limits of recursion of Axol
+    // need the 8 MB of the other systems.
+    if env::var("CARGO_CFG_WINDOWS").is_ok() {
+        let option = match env::var("CARGO_CFG_TARGET_ENV").as_deref() {
+            Ok("msvc") => format!("/STACK:{WINDOWS_STACK}"),
+            _ => format!("-Wl,--stack,{WINDOWS_STACK}"),
+        };
+
+        println!("cargo::rustc-link-arg-bins={option}");
+    }
 
     let mut params = Vec::new();
 

@@ -258,7 +258,7 @@ fn check_entry(root: &Path, entry: &str) -> Result<(), String> {
     if file.is_dir() {
         return Err(format!(
             "entry must be a file, e.g. \"{}\" (\"{entry}\" is a folder)",
-            path.join(ENTRY_FILE_NAME).to_string_lossy()
+            super::shown_path(&path.join(ENTRY_FILE_NAME))
         ));
     }
 
@@ -269,12 +269,15 @@ fn check_entry(root: &Path, entry: &str) -> Result<(), String> {
     if path.file_name().is_some_and(|name| name == MODULE_FILE) {
         return Err(format!(
             "entry can't be a {MODULE_FILE}, got \"{entry}\": {MODULE_FILE} is what a folder exports; the program starts in another file, e.g. \"{}\"",
-            path.with_file_name(ENTRY_FILE_NAME).to_string_lossy()
+            super::shown_path(&path.with_file_name(ENTRY_FILE_NAME))
         ));
     }
 
     // A symbolic link may still lead out of the project.
-    match (fs::canonicalize(root), fs::canonicalize(&file)) {
+    match (
+        crate::project::canonicalize(root),
+        crate::project::canonicalize(&file),
+    ) {
         (Ok(root), Ok(file)) if !file.starts_with(&root) => Err(outside()),
         _ => Ok(()),
     }

@@ -486,7 +486,7 @@ mod tests {
             fs::write(path, "").unwrap();
         }
 
-        let root = fs::canonicalize(&root).unwrap();
+        let root = crate::project::canonicalize(&root).unwrap();
 
         let entry = root.join("main.fire");
 

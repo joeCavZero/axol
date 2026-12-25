@@ -2,7 +2,6 @@
 
 mod common;
 
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use common::*;
@@ -15,7 +14,16 @@ fn workspace(name: &str, files: &[(&str, &str)]) -> PathBuf {
         write_file(&dir, path, source);
     }
 
-    fs::canonicalize(dir).unwrap()
+    axol::project::canonicalize(dir).unwrap()
+}
+
+/// `path`, inside `dir`, as Axol shows it: with the separator of the system.
+fn shown(dir: &Path, path: &str) -> String {
+    let path = path
+        .split('/')
+        .fold(dir.to_path_buf(), |dir, part| dir.join(part));
+
+    path.to_string_lossy().into_owned()
 }
 
 /// An `axol.toml` with these lines under `[dependencies]`.
@@ -68,7 +76,10 @@ fn a_path_library_is_relative_to_its_axol_toml() {
     }
 
     // An absolute path, and a library with another root of imports.
-    let absolute = format!("lib = {{ path = \"{}\" }}", dir.join("other").display());
+    let absolute = format!(
+        "lib = {{ path = \"{}\" }}",
+        dir.join("other").to_string_lossy().replace('\\', "\\\\")
+    );
     write_file(&dir, "app/axol.toml", &manifest(&absolute));
     write_file(
         &dir,
@@ -135,7 +146,7 @@ fn a_package_sees_only_its_own_dependencies() {
 
     let expected = format!(
         "import(\"@second\") failed: library 'second' is not in the [dependencies] of '{}'",
-        dir.join("app/axol.toml").display()
+        shown(&dir, "app/axol.toml")
     );
     let error = app_err(&dir);
     assert!(error.contains(&expected), "{error}");
@@ -157,7 +168,7 @@ fn a_package_sees_only_its_own_dependencies() {
 
     let expected = format!(
         "library 'mine' is not in the [dependencies] of '{}'",
-        dir.join("lib/axol.toml").display()
+        shown(&dir, "lib/axol.toml")
     );
     let error = app_err(&dir);
     assert!(error.contains(&expected), "{error}");
@@ -265,7 +276,7 @@ fn library_problems_are_reported() {
             "nope",
             format!(
                 "library 'nope' is not in the [dependencies] of '{}'",
-                dir.join("app/axol.toml").display()
+                shown(&dir, "app/axol.toml")
             ),
         ),
         (
@@ -276,7 +287,7 @@ fn library_problems_are_reported() {
             "empty",
             format!(
                 "library 'empty' exports nothing: no mod.fire in '{}'",
-                dir.join("empty/src").display()
+                shown(&dir, "empty/src")
             ),
         ),
         ("broken", "library 'broken': invalid '".to_string()),
@@ -457,7 +468,7 @@ fn an_error_inside_a_library_points_to_its_file() {
     );
 
     let error = app_err(&dir);
-    let expected = format!("{}:2:", dir.join("lib/src/mod.fire").display());
+    let expected = format!("{}:2:", shown(&dir, "lib/src/mod.fire"));
 
     assert!(error.contains(&expected), "{error}");
 }

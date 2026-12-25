@@ -1370,7 +1370,8 @@ fn definitions_in_the_std() {
 
     let mut open = |marked: &str| {
         let (found, range) = editor.definition(uri, marked).unwrap();
-        let path = found.strip_prefix("file://").unwrap().to_string();
+        let path = axol::lsp::uri::file_path(&found).unwrap();
+        let path = path.to_string_lossy().replace('\\', "/");
         let line: usize = range.split(':').next().unwrap().parse().unwrap();
         let text = fs::read_to_string(&path).unwrap();
 
@@ -1407,7 +1408,7 @@ fn definitions_in_the_std() {
     let (found, _) = editor.definition(&file, &inside).unwrap();
     assert_eq!(found, file);
 
-    let text = fs::read_to_string(methods.strip_prefix("file://").unwrap()).unwrap();
+    let text = fs::read_to_string(axol::lsp::uri::file_path(&methods).unwrap()).unwrap();
     let mut editor = Editor::initialized();
     assert_eq!(editor.check(&methods, &text), []);
 
@@ -1436,7 +1437,7 @@ fn shapes(name: &str) -> PathBuf {
         ],
     );
 
-    fs::canonicalize(root).unwrap()
+    axol::project::canonicalize(root).unwrap()
 }
 
 #[test]
@@ -1634,7 +1635,7 @@ fn names_of_downloaded_libraries() {
     );
 
     let mut editor = Editor::initialized();
-    let dir = fs::canonicalize(&dir).unwrap();
+    let dir = axol::project::canonicalize(&dir).unwrap();
     let main = uri_of(&dir.join("src/main.fire"));
     let one_uri = uri_of(&dir.join(folder("one")).join("src/mod.fire"));
     let two_uri = uri_of(&dir.join(folder("two")).join("src/mod.fire"));
@@ -2299,7 +2300,7 @@ fn completes_imports() {
         ],
     );
 
-    let root = fs::canonicalize(root).unwrap();
+    let root = axol::project::canonicalize(root).unwrap();
     let manifest = root.join("axol.toml");
     let text = fs::read_to_string(&manifest).unwrap();
 
@@ -2543,7 +2544,7 @@ fn completes_everywhere() {
 
     let path = examples_dir().join("constructor.fire");
     let text = fs::read_to_string(&path).unwrap();
-    let uri = uri_of(&fs::canonicalize(path).unwrap());
+    let uri = uri_of(&axol::project::canonicalize(path).unwrap());
 
     let positions: Vec<(usize, usize)> = text
         .lines()

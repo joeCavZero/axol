@@ -55,7 +55,7 @@ pub fn prepare(
     let base = match &package {
         Some(package) => Some(package.dir.clone()),
         None => match std::env::current_dir() {
-            Ok(cwd) => fs::canonicalize(cwd).ok(),
+            Ok(cwd) => crate::project::canonicalize(cwd).ok(),
             Err(_) => None,
         },
     };
@@ -243,7 +243,7 @@ pub fn missing_entry(project: &AxolProject) -> String {
 pub fn single_file_entry(file: &Path) -> Result<PathBuf, String> {
     let shown = file.to_string_lossy();
 
-    let entry_path = match fs::canonicalize(file) {
+    let entry_path = match crate::project::canonicalize(file) {
         Ok(entry_path) => entry_path,
 
         Err(e) => {

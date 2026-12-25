@@ -1,6 +1,5 @@
 //! `axol libs`: the libraries of a project as a tree, from what is on disk.
 
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::libraries::AxolLibraries;
@@ -15,7 +14,7 @@ pub fn libs(cwd: &Path) -> Result<String, String> {
         Err(problem) => return Err(problem),
     };
 
-    let dir = fs::canonicalize(&project.root).unwrap_or(project.root);
+    let dir = crate::project::canonicalize(&project.root).unwrap_or(project.root);
     let manifest = project.manifest;
 
     let mut tree = AxolTree {
@@ -102,7 +101,7 @@ impl AxolTree {
 
                 let text = format!("{name} path {path}");
 
-                return match fs::canonicalize(dir) {
+                return match crate::project::canonicalize(dir) {
                     Ok(dir) if dir.join(MANIFEST).is_file() => Ok((text, Some(dir))),
                     // `axol install` would not bring this one.
                     _ => Ok((format!("{text} (not found)"), None)),

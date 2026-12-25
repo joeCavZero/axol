@@ -359,7 +359,7 @@ fn path_library(
         Err(problem) => return Err(problem),
     };
 
-    let dir = match fs::canonicalize(cwd.join(&typed)) {
+    let dir = match crate::project::canonicalize(cwd.join(&typed)) {
         Ok(dir) => dir,
         Err(e) => return Err(format!("failed to open '{typed}': {e}")),
     };

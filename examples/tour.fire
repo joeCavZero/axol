@@ -1,0 +1,32 @@
+import("io") as io;
+import("collections") as collections;
+import("threads") as threads;
+
+type Point {
+    var x: int;
+    var y: int;
+
+    func __new(x: int, y: int) { return Point:{x = x, y = y}; }
+    func __add(self, other) { return Point(self.x + other.x, self.y + other.y); }
+    func __string(self) { return "(" .. (self.x as string) .. ", " .. (self.y as string) .. ")"; }
+}
+
+func check_age(age: int) -> int {
+    if age < 0 { throw("negative age"); }
+    return age;
+}
+
+func double(n: int) -> int { return n * 2; }
+
+func main() {
+    io:println(Point(1, 2) + Point(3, 4));              // (4, 6)
+
+    io:println([1, 2, 3].transform(double));            // [2, 4, 6]
+    io:println(collections:set([1, 2, 2]).len());       // 2
+
+    const age = try check_age(-1) else 0;               // the error becomes 0
+    io:println(age);                                    // 0
+
+    const work = threads:spawn(double, 21);             // a green thread
+    io:println(work.join());                            // 42
+}

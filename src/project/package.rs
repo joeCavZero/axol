@@ -4,7 +4,6 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -38,7 +37,7 @@ pub struct AxolPackage {
 
 impl AxolPackage {
     pub fn new(project: &AxolProject) -> Result<Self, String> {
-        let dir = match fs::canonicalize(&project.root) {
+        let dir = match crate::project::canonicalize(&project.root) {
             Ok(dir) => dir,
 
             Err(e) => {
@@ -54,9 +53,9 @@ impl AxolPackage {
         let tests = dir.join(TESTS_DIR);
 
         Ok(Self {
-            root: fs::canonicalize(&root).unwrap_or(root),
-            entry: fs::canonicalize(&entry).unwrap_or(entry),
-            tests: fs::canonicalize(&tests).unwrap_or(tests),
+            root: crate::project::canonicalize(&root).unwrap_or(root),
+            entry: crate::project::canonicalize(&entry).unwrap_or(entry),
+            tests: crate::project::canonicalize(&tests).unwrap_or(tests),
             dependencies: project.manifest.dependencies.clone(),
             dir,
         })
@@ -65,7 +64,7 @@ impl AxolPackage {
     /// The canonical path of a file this package may import: one of its own,
     /// once symbolic links are resolved, and not its entry file.
     pub fn importable(&self, path: &Path) -> Result<PathBuf, String> {
-        let file = match fs::canonicalize(path) {
+        let file = match crate::project::canonicalize(path) {
             Ok(file) => file,
             Err(e) => return Err(format!("cannot open '{}': {e}", path.to_string_lossy())),
         };
@@ -216,7 +215,7 @@ impl AxolPackages {
 
     /// The package whose `axol.toml` is in `dir`, read once.
     fn open(&self, name: &str, dir: &Path) -> Result<Rc<AxolPackage>, String> {
-        let dir = fs::canonicalize(dir).unwrap_or(dir.to_path_buf());
+        let dir = crate::project::canonicalize(dir).unwrap_or(dir.to_path_buf());
 
         if let Some(package) = self.loaded.borrow().get(&dir) {
             return Ok(package.clone());

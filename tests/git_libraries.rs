@@ -29,7 +29,7 @@ impl World {
     /// `dependencies` are the lines of the project's `[dependencies]`.
     fn new(name: &str, dependencies: &str) -> Self {
         let world = Self {
-            dir: fs::canonicalize(temp_dir(name)).unwrap(),
+            dir: axol::project::canonicalize(temp_dir(name)).unwrap(),
         };
 
         world.write("app/axol.toml", &manifest("app", dependencies));

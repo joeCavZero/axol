@@ -84,7 +84,7 @@ pub fn remove_dependency(text: &str, name: &str) -> Option<String> {
 /// or the new one.
 pub fn write_file(path: &Path, text: &str) -> Result<(), String> {
     // Through a symbolic link, the file it leads to.
-    let path = fs::canonicalize(path).unwrap_or(path.to_path_buf());
+    let path = crate::project::canonicalize(path).unwrap_or(path.to_path_buf());
     let temporary = path.with_file_name(format!(".axol-{}.tmp", unique_name()));
 
     let written = fs::write(&temporary, text)

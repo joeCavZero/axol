@@ -29,7 +29,7 @@ fn run_collects_code_and_output() {
 #[test]
 fn run_options() {
     let dir = temp_dir("process_cwd_target");
-    let target = std::fs::canonicalize(&dir)
+    let target = axol::project::canonicalize(&dir)
         .unwrap()
         .to_string_lossy()
         .into_owned();

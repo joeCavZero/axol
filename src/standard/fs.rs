@@ -519,7 +519,7 @@ fn canonical(ctx: &mut FireNativeFunctionCallContext) -> Result<FireBindedCell, 
         Err(e) => return Err(e),
     };
 
-    let resolved = match fs::canonicalize(&path) {
+    let resolved = match crate::project::canonicalize(&path) {
         Ok(resolved) => resolved,
         Err(e) => return Err(io_error(name, "resolve", &path, e)),
     };

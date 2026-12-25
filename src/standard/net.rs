@@ -897,7 +897,8 @@ fn receive(
 
     let received = SOCKETS.with(|sockets| {
         sockets.with(id, name, |socket| {
-            let mut buffer = vec![0u8; max];
+            // The whole packet: Windows gives an error for one that does not fit.
+            let mut buffer = vec![0u8; MAX_DATAGRAM];
 
             if !blocking {
                 match socket.set_nonblocking(true) {
@@ -917,7 +918,7 @@ fn receive(
 
             match result {
                 Ok((n, from)) => {
-                    buffer.truncate(n);
+                    buffer.truncate(n.min(max));
                     Ok(Some((buffer, from)))
                 }
 
