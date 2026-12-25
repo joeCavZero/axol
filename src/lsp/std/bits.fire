@@ -1,0 +1,53 @@
+//! The bits of an `int`, a `uint` or a `byte`. Two values must be of the same
+//! type, which is also the type of the result.
+//!
+//! Positions go from 0, the lowest bit, to `width(a) - 1`. Any other is an error.
+
+/// The bits that are 1 in both.
+func and(a: int|uint|byte, b: int|uint|byte) -> int|uint|byte {}
+
+/// The bits that are 1 in at least one of them.
+func or(a: int|uint|byte, b: int|uint|byte) -> int|uint|byte {}
+
+/// The bits that are 1 in only one of them.
+func xor(a: int|uint|byte, b: int|uint|byte) -> int|uint|byte {}
+
+/// Every bit inverted.
+func not(a: int|uint|byte) -> int|uint|byte {}
+
+/// The bits moved `n` positions up. The ones that go past the highest are lost.
+func shl(a: int|uint|byte, n: int) -> int|uint|byte {}
+
+/// The bits moved `n` positions down. An `int` keeps its sign: for zeros to come
+/// in at the top, use a `uint`.
+func shr(a: int|uint|byte, n: int) -> int|uint|byte {}
+
+/// The bits moved `n` positions up. The ones that go past the highest come back at
+/// the lowest.
+func rotl(a: int|uint|byte, n: int) -> int|uint|byte {}
+
+/// The bits moved `n` positions down. The ones that go past the lowest come back at
+/// the highest.
+func rotr(a: int|uint|byte, n: int) -> int|uint|byte {}
+
+/// How many bits are 1.
+func count_ones(a: int|uint|byte) -> int {}
+
+/// How many bits are 0.
+func count_zeros(a: int|uint|byte) -> int {}
+
+/// How many bits are 0 above the highest 1.
+func leading_zeros(a: int|uint|byte) -> int {}
+
+/// How many bits are 0 below the lowest 1.
+func trailing_zeros(a: int|uint|byte) -> int {}
+
+/// Whether the bit at `i` is 1.
+func get(a: int|uint|byte, i: int) -> bool {}
+
+/// `a` with the bit at `i` as 1, or as 0 if `on` is `false`.
+func set(a: int|uint|byte, i: int, on: bool) -> int|uint|byte {}
+
+/// How many bits its type has: 8 for a `byte`, and 64 for the others on a 64-bit
+/// system.
+func width(a: int|uint|byte) -> int {}

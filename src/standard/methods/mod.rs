@@ -85,7 +85,7 @@ fn dispatch(
 // ======================
 
 /// `<name>() expected <expected> as argument N, got <kind>`.
-fn argument_error(
+pub(crate) fn argument_error(
     ctx: &FireNativeFunctionCallContext,
     name: &str,
     index: usize,
@@ -109,7 +109,7 @@ fn string_argument(
 }
 
 /// An index, a size or a count: an `int` that is not negative.
-fn index_argument(
+pub(crate) fn index_argument(
     ctx: &FireNativeFunctionCallContext,
     name: &str,
     index: usize,

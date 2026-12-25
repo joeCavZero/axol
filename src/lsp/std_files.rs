@@ -35,9 +35,13 @@ pub const GLOBALS: &str = "globals";
 /// The types of `BUILTINS`.
 pub const METHODS: &str = "methods";
 
-const FILES: [(&str, &str); 14] = [
+const FILES: [(&str, &str); 18] = [
     (GLOBALS, include_str!("std/globals.fire")),
     (METHODS, include_str!("std/methods.fire")),
+    ("bits", include_str!("std/bits.fire")),
+    ("bytes", include_str!("std/bytes.fire")),
+    ("channels", include_str!("std/channels.fire")),
+    ("collections", include_str!("std/collections.fire")),
     ("ffi", include_str!("std/ffi.fire")),
     ("fs", include_str!("std/fs.fire")),
     ("io", include_str!("std/io.fire")),

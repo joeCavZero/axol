@@ -5,7 +5,7 @@
 //!
 //! Every call blocks every Fire thread until the disk answers.
 
-use std::fs::{self, File, Metadata, OpenOptions};
+use std::fs::{self, File, Metadata, OpenOptions, TryLockError};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::time::UNIX_EPOCH;
 
@@ -13,13 +13,14 @@ use fire::prelude::*;
 
 use crate::standard::utils::*;
 
-const METADATA_FIELDS: [&str; 6] = [
+const METADATA_FIELDS: [&str; 7] = [
     "size",
     "is_file",
     "is_dir",
     "is_symlink",
     "readonly",
     "modified_ms",
+    "mode",
 ];
 
 const OPEN_MODES: &str = "\"read\", \"write\", \"append\" or \"read_write\"";
@@ -54,7 +55,7 @@ pub fn setup(fire: &mut FireEnv) -> Result<FireUnit, FireError> {
         metadata: new_type(fire, &mut module, "Metadata", &METADATA_FIELDS),
     };
 
-    let functions: [(&str, AxolNativeFunction); 18] = [
+    let functions: [(&str, AxolNativeFunction); 23] = [
         ("read", read),
         ("read_bytes", read_bytes),
         ("write", write),
@@ -73,6 +74,11 @@ pub fn setup(fire: &mut FireEnv) -> Result<FireUnit, FireError> {
         ("copy", copy),
         ("rename", rename),
         ("canonical", canonical),
+        ("symlink", symlink),
+        ("hard_link", hard_link),
+        ("read_link", read_link),
+        ("set_readonly", set_readonly),
+        ("set_mode", set_mode),
     ];
 
     match register_functions(fire, &mut module, &functions) {
@@ -92,7 +98,7 @@ pub fn setup(fire: &mut FireEnv) -> Result<FireUnit, FireError> {
         Err(e) => return Err(e),
     }
 
-    let methods: [(&str, FileMethod); 10] = [
+    let methods: [(&str, FileMethod); 15] = [
         ("read_line", file_read_line),
         ("read_all", file_read_all),
         ("read_bytes", file_read_bytes),
@@ -102,6 +108,11 @@ pub fn setup(fire: &mut FireEnv) -> Result<FireUnit, FireError> {
         ("seek", file_seek),
         ("position", file_position),
         ("path", file_path),
+        ("lock", file_lock),
+        ("lock_shared", file_lock_shared),
+        ("try_lock", file_try_lock),
+        ("try_lock_shared", file_try_lock_shared),
+        ("unlock", file_unlock),
         ("close", file_close),
     ];
 
@@ -289,10 +300,28 @@ fn modified_ms(metadata: &Metadata) -> Option<isize> {
     }
 }
 
+/// The permission bits of a mode, with setuid, setgid and sticky. The rest of
+/// what the system calls the mode is the kind of file.
+#[cfg(unix)]
+const MODE_BITS: u32 = 0o7777;
+
+#[cfg(unix)]
+fn permission_bits(metadata: &Metadata) -> Option<isize> {
+    use std::os::unix::fs::PermissionsExt;
+
+    isize::try_from(metadata.permissions().mode() & MODE_BITS).ok()
+}
+
+#[cfg(not(unix))]
+fn permission_bits(_: &Metadata) -> Option<isize> {
+    None
+}
+
 /// `fs:metadata(p)`: a `fs:Metadata`. `size`, `is_file`, `is_dir`,
 /// `readonly` and `modified_ms` describe what a link points to;
 /// `is_symlink` says whether `p` itself is a link. `modified_ms` is `nil`
-/// when the platform does not record it.
+/// when the platform does not record it. `mode` has the permission bits, and
+/// is `nil` where there are none.
 fn metadata(
     ctx: &mut FireNativeFunctionCallContext,
     types: Types,
@@ -319,6 +348,11 @@ fn metadata(
         None => nil_cell(),
     };
 
+    let mode = match permission_bits(&metadata) {
+        Some(mode) => int_cell(mode),
+        None => nil_cell(),
+    };
+
     let size = isize::try_from(metadata.len()).unwrap_or(isize::MAX);
 
     new_typed_object(
@@ -331,6 +365,7 @@ fn metadata(
             ("is_symlink", bool_cell(is_symlink)),
             ("readonly", bool_cell(metadata.permissions().readonly())),
             ("modified_ms", modified),
+            ("mode", mode),
         ],
     )
 }
@@ -449,18 +484,26 @@ fn copy(ctx: &mut FireNativeFunctionCallContext) -> Result<FireBindedCell, FireE
 
 /// `fs:rename(from, to)`: moves a file or directory.
 fn rename(ctx: &mut FireNativeFunctionCallContext) -> Result<FireBindedCell, FireError> {
-    let name = "fs:rename";
+    two_paths(ctx, "fs:rename", "rename", |from, to| fs::rename(from, to))
+}
 
+/// A function of two paths that returns nothing.
+fn two_paths(
+    ctx: &mut FireNativeFunctionCallContext,
+    name: &str,
+    what: &str,
+    action: fn(&str, &str) -> io::Result<()>,
+) -> Result<FireBindedCell, FireError> {
     let values = match strings_args(ctx, name, 2) {
         Ok(values) => values,
         Err(e) => return Err(e),
     };
 
-    match fs::rename(&values[0], &values[1]) {
+    match action(&values[0], &values[1]) {
         Ok(()) => nil(),
 
         Err(e) => Err(fail(format!(
-            "{name}() failed to rename '{}' to '{}': {e}",
+            "{name}() failed to {what} '{}' to '{}': {e}",
             values[0], values[1]
         ))),
     }
@@ -487,6 +530,169 @@ fn canonical(ctx: &mut FireNativeFunctionCallContext) -> Result<FireBindedCell, 
             "{name}() the path of '{path}' is not valid UTF-8"
         ))),
     }
+}
+
+// ======================
+// Links
+// ======================
+
+/// `fs:symlink(target, link)`: creates `link`, which points to `target`. A
+/// relative `target` counts from the directory of `link`, and may not exist.
+fn symlink(ctx: &mut FireNativeFunctionCallContext) -> Result<FireBindedCell, FireError> {
+    two_paths(ctx, "fs:symlink", "link to", create_symlink)
+}
+
+#[cfg(unix)]
+fn create_symlink(target: &str, link: &str) -> io::Result<()> {
+    std::os::unix::fs::symlink(target, link)
+}
+
+/// Windows has a kind of link for directories and another for files.
+#[cfg(windows)]
+fn create_symlink(target: &str, link: &str) -> io::Result<()> {
+    let seen_from_link = match std::path::Path::new(link).parent() {
+        Some(parent) => parent.join(target),
+        None => target.into(),
+    };
+
+    if seen_from_link.is_dir() {
+        std::os::windows::fs::symlink_dir(target, link)
+    } else {
+        std::os::windows::fs::symlink_file(target, link)
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+fn create_symlink(_: &str, _: &str) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+/// `fs:hard_link(from, to)`: `to` becomes another name of the file `from`.
+fn hard_link(ctx: &mut FireNativeFunctionCallContext) -> Result<FireBindedCell, FireError> {
+    two_paths(ctx, "fs:hard_link", "link", |from, to| {
+        fs::hard_link(from, to)
+    })
+}
+
+/// `fs:read_link(p)`: what the link `p` points to, as it was written.
+fn read_link(ctx: &mut FireNativeFunctionCallContext) -> Result<FireBindedCell, FireError> {
+    let name = "fs:read_link";
+
+    let path = match strings_args(ctx, name, 1) {
+        Ok(values) => values[0].clone(),
+        Err(e) => return Err(e),
+    };
+
+    let target = match fs::read_link(&path) {
+        Ok(target) => target,
+        Err(e) => return Err(io_error(name, "read the link", &path, e)),
+    };
+
+    match target.into_os_string().into_string() {
+        Ok(target) => Ok(string_cell(ctx, target)),
+        Err(_) => Err(fail(format!(
+            "{name}() the target of '{path}' is not valid UTF-8"
+        ))),
+    }
+}
+
+// ======================
+// Permissions
+// ======================
+
+/// `fs:set_readonly(p, on)`. Follows links.
+fn set_readonly(ctx: &mut FireNativeFunctionCallContext) -> Result<FireBindedCell, FireError> {
+    let name = "fs:set_readonly";
+
+    match expect_args(ctx, name, 2) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+
+    let path = match arg_string(ctx, name, 0) {
+        Ok(path) => path,
+        Err(e) => return Err(e),
+    };
+
+    let on = match arg_bool(ctx, name, 1) {
+        Ok(on) => on,
+        Err(e) => return Err(e),
+    };
+
+    let result = fs::metadata(&path).and_then(|metadata| {
+        let mut permissions = metadata.permissions();
+        make_readonly(&mut permissions, on);
+
+        fs::set_permissions(&path, permissions)
+    });
+
+    match result {
+        Ok(()) => nil(),
+        Err(e) => Err(io_error(name, "change the permissions of", &path, e)),
+    }
+}
+
+/// Without `on`, only the owner may write again: `set_readonly(false)` of Rust
+/// would let everybody.
+#[cfg(unix)]
+fn make_readonly(permissions: &mut fs::Permissions, on: bool) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mode = permissions.mode();
+
+    permissions.set_mode(if on { mode & !0o222 } else { mode | 0o200 });
+}
+
+#[cfg(not(unix))]
+fn make_readonly(permissions: &mut fs::Permissions, on: bool) {
+    permissions.set_readonly(on);
+}
+
+/// `fs:set_mode(p, mode)`: the permission bits, only on unix. Follows links.
+fn set_mode(ctx: &mut FireNativeFunctionCallContext) -> Result<FireBindedCell, FireError> {
+    let name = "fs:set_mode";
+
+    match expect_args(ctx, name, 2) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+
+    let path = match arg_string(ctx, name, 0) {
+        Ok(path) => path,
+        Err(e) => return Err(e),
+    };
+
+    let mode = match arg_int(ctx, name, 1) {
+        Ok(mode) => mode,
+        Err(e) => return Err(e),
+    };
+
+    change_mode(name, &path, mode)
+}
+
+#[cfg(unix)]
+fn change_mode(name: &str, path: &str, mode: isize) -> Result<FireBindedCell, FireError> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mode = match u32::try_from(mode) {
+        Ok(mode) if mode <= MODE_BITS => mode,
+
+        _ => {
+            return Err(fail(format!(
+                "{name}() expected an int from 0 to {MODE_BITS} (0o7777) as argument 2, got {mode}"
+            )));
+        }
+    };
+
+    match fs::set_permissions(path, fs::Permissions::from_mode(mode)) {
+        Ok(()) => nil(),
+        Err(e) => Err(io_error(name, "change the permissions of", path, e)),
+    }
+}
+
+#[cfg(not(unix))]
+fn change_mode(name: &str, _: &str, _: isize) -> Result<FireBindedCell, FireError> {
+    Err(fail(format!("{name}() is only available on unix")))
 }
 
 // ======================
@@ -866,6 +1072,85 @@ fn file_path(
         Ok(path) => Ok(string_cell(ctx, path)),
         Err(e) => Err(e),
     }
+}
+
+/// A method that waits for a lock, or releases it.
+fn file_wait_lock(
+    ctx: &mut FireNativeFunctionCallContext,
+    types: Types,
+    name: &str,
+    what: &str,
+    action: fn(&File) -> io::Result<()>,
+) -> Result<FireBindedCell, FireError> {
+    match with_file(ctx, types, name, 0, |file| {
+        match action(file.reader.get_ref()) {
+            Ok(()) => Ok(()),
+            Err(e) => Err(io_error(name, what, &file.path, e)),
+        }
+    }) {
+        Ok(()) => nil(),
+        Err(e) => Err(e),
+    }
+}
+
+/// A method that takes a lock if it can: whether it did.
+fn file_take_lock(
+    ctx: &mut FireNativeFunctionCallContext,
+    types: Types,
+    name: &str,
+    action: fn(&File) -> Result<(), TryLockError>,
+) -> Result<FireBindedCell, FireError> {
+    match with_file(ctx, types, name, 0, |file| {
+        match action(file.reader.get_ref()) {
+            Ok(()) => Ok(true),
+            Err(TryLockError::WouldBlock) => Ok(false),
+            Err(TryLockError::Error(e)) => Err(io_error(name, "lock", &file.path, e)),
+        }
+    }) {
+        Ok(taken) => Ok(bool_cell(taken)),
+        Err(e) => Err(e),
+    }
+}
+
+/// `f.lock()`: waits until no other open file has a lock on this one. Every
+/// green thread waits with it.
+fn file_lock(
+    ctx: &mut FireNativeFunctionCallContext,
+    types: Types,
+) -> Result<FireBindedCell, FireError> {
+    file_wait_lock(ctx, types, "fs:File.lock", "lock", File::lock)
+}
+
+/// `f.lock_shared()`: like `lock`, but others may have shared locks too.
+fn file_lock_shared(
+    ctx: &mut FireNativeFunctionCallContext,
+    types: Types,
+) -> Result<FireBindedCell, FireError> {
+    file_wait_lock(ctx, types, "fs:File.lock_shared", "lock", File::lock_shared)
+}
+
+/// `f.try_lock()`: `lock` that never waits.
+fn file_try_lock(
+    ctx: &mut FireNativeFunctionCallContext,
+    types: Types,
+) -> Result<FireBindedCell, FireError> {
+    file_take_lock(ctx, types, "fs:File.try_lock", File::try_lock)
+}
+
+/// `f.try_lock_shared()`: `lock_shared` that never waits.
+fn file_try_lock_shared(
+    ctx: &mut FireNativeFunctionCallContext,
+    types: Types,
+) -> Result<FireBindedCell, FireError> {
+    file_take_lock(ctx, types, "fs:File.try_lock_shared", File::try_lock_shared)
+}
+
+/// `f.unlock()`: releases the lock, if there is one. Closing does it too.
+fn file_unlock(
+    ctx: &mut FireNativeFunctionCallContext,
+    types: Types,
+) -> Result<FireBindedCell, FireError> {
+    file_wait_lock(ctx, types, "fs:File.unlock", "unlock", File::unlock)
 }
 
 /// `f.close()`: closes the file. Closing twice does nothing.

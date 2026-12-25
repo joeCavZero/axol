@@ -5,8 +5,10 @@
 //! vectors as `[1, "a"]`, maps as `{"a" = 1}` in insertion order, objects
 //! through their `__string` method when they have one and otherwise as
 //! `object {x = 1}` (fields sorted, methods hidden), modules as
-//! `module {...}`. A container that holds itself prints `<cycle>`, and one
-//! inside `MAX_LEVELS` others prints `...`.
+//! `module {...}`. The types of `collections` and `channels` print as
+//! `collections:Deque [1, 2]`, without their internal fields. A container that
+//! holds itself prints `<cycle>`, and one inside `MAX_LEVELS` others prints
+//! `...`.
 //!
 //! What is left to write is kept in a list and not on the native stack, so
 //! only the calls to `__string` use it, which `call_function` limits: a
@@ -17,10 +19,14 @@ use std::collections::{HashMap, HashSet};
 
 use fire::prelude::*;
 
+use crate::standard::collections::container::shown;
 use crate::standard::utils::*;
 
 /// How many containers inside one another are printed.
 const MAX_LEVELS: usize = 100;
+
+/// An item of a container: its text, its value, or both with a `=` between them.
+type Item = (Option<String>, Option<FireCell>);
 
 /// Something left to write.
 enum Piece {
@@ -145,8 +151,8 @@ fn format_value(
         return Ok(());
     }
 
-    // The items of the container, each with the text before its value.
-    let (start, items, end) = match value {
+    // The items of the container: the text, the value, or both.
+    let (start, items, end): (Cow<'static, str>, Vec<Item>, &str) = match value {
         FireBox::String(text) => {
             if nested {
                 out.push_str(&format!("{text:?}"));
@@ -182,54 +188,72 @@ fn format_value(
             let items = vector
                 .values
                 .iter()
-                .map(|value| (None, value.value().clone()))
+                .map(|value| (None, Some(value.value().clone())))
                 .collect();
 
-            ("[", items, "]")
+            ("[".into(), items, "]")
         }
 
         // `{"a" = 1, 2 = [3]}`, in insertion order, like a map literal.
         FireBox::Map(map) => {
             let items = map
                 .entries()
-                .map(|(key, value)| (Some(key.describe()), value.value().clone()))
+                .map(|(key, value)| (Some(key.describe()), Some(value.value().clone())))
                 .collect();
 
-            ("{", items, "}")
+            ("{".into(), items, "}")
         }
 
-        FireBox::Module(module) => ("module {", named_fields(ctx, &module.members, false), "}"),
+        FireBox::Module(module) => (
+            "module {".into(),
+            named_fields(ctx, &module.members, false),
+            "}",
+        ),
 
         // The result of its `__string` method when it has one, otherwise
         // `object {x = 1, y = 2}` without its methods.
         FireBox::Object(object) => {
             let object = object.clone();
 
-            match try_object_str(ctx, ptr, &object) {
-                Ok(Some(text)) => {
-                    out.push_str(&text);
-                    return Ok(());
+            if let Some(shown) = shown(ctx, &object) {
+                (shown.start.into(), shown.items, shown.end)
+            } else {
+                match try_object_str(ctx, ptr, &object) {
+                    Ok(Some(text)) => {
+                        out.push_str(&text);
+                        return Ok(());
+                    }
+
+                    Ok(None) => {}
+                    Err(e) => return Err(e),
                 }
 
-                Ok(None) => {}
-                Err(e) => return Err(e),
+                (
+                    "object {".into(),
+                    named_fields(ctx, &object.fields, true),
+                    "}",
+                )
             }
-
-            ("object {", named_fields(ctx, &object.fields, true), "}")
         }
     };
 
-    out.push_str(start);
+    out.push_str(&start);
     open.insert(ptr);
 
     // `pending` is read from its end.
     pending.push(Piece::Close(ptr, end));
 
     for (index, (name, cell)) in items.into_iter().enumerate().rev() {
-        pending.push(Piece::Value { cell, nested: true });
+        let has_value = cell.is_some();
+
+        if let Some(cell) = cell {
+            pending.push(Piece::Value { cell, nested: true });
+        }
 
         if let Some(name) = name {
-            pending.push(Piece::Text(format!("{name} = ").into()));
+            let equals = if has_value { " = " } else { "" };
+
+            pending.push(Piece::Text(format!("{name}{equals}").into()));
         }
 
         if index > 0 {
@@ -246,7 +270,7 @@ fn named_fields(
     ctx: &FireNativeFunctionCallContext,
     fields: &HashMap<FireNamePoolPtr, FireBindedCell>,
     skip_callables: bool,
-) -> Vec<(Option<String>, FireCell)> {
+) -> Vec<Item> {
     let mut named = Vec::new();
 
     for (name, value) in fields.iter() {
@@ -259,7 +283,7 @@ fn named_fields(
             None => format!("#{}", name.0),
         };
 
-        named.push((Some(name), value.value().clone()));
+        named.push((Some(name), Some(value.value().clone())));
     }
 
     named.sort_by(|(left, _), (right, _)| left.cmp(right));

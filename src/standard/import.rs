@@ -44,6 +44,7 @@ use fire::prelude::*;
 use crate::debug::error::FireErrorSources;
 use crate::project::{AxolPackage, AxolPackages, MODULE_FILE};
 use crate::standard::standard::*;
+use crate::standard::thread::run_module_init;
 use crate::standard::utils::*;
 
 #[derive(Clone)]
@@ -450,7 +451,7 @@ fn import_local_module(
 
     cache_unit(&imports.cache, path, &imported_unit, false);
 
-    let init_result = ctx.env_mut().run_isolated(init, &imported_unit);
+    let init_result = run_module_init(ctx.env_mut(), init, &imported_unit);
 
     match init_result {
         Ok(_) => {}

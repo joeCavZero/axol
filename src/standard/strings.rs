@@ -11,7 +11,11 @@ use crate::standard::utils::*;
 pub fn setup(fire: &mut FireEnv) -> Result<FireUnit, FireError> {
     let mut module = FireUnit::library();
 
-    let functions: [(&str, AxolNativeFunction); 2] = [("from", from), ("from_bytes", from_bytes)];
+    let functions: [(&str, AxolNativeFunction); 3] = [
+        ("from", from),
+        ("from_bytes", from_bytes),
+        ("from_code", from_code),
+    ];
 
     match register_functions(fire, &mut module, &functions) {
         Ok(()) => Ok(module),
@@ -54,5 +58,26 @@ fn from_bytes(ctx: &mut FireNativeFunctionCallContext) -> Result<FireBindedCell,
     match String::from_utf8(bytes) {
         Ok(s) => Ok(string_cell(ctx, s)),
         Err(_) => nil(),
+    }
+}
+
+/// `strings:from_code(n)`: the string of one character with the code point `n`,
+/// or `nil` if there is no such character.
+fn from_code(ctx: &mut FireNativeFunctionCallContext) -> Result<FireBindedCell, FireError> {
+    let name = "strings:from_code";
+
+    match expect_args(ctx, name, 1) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+
+    let code = match arg_int(ctx, name, 0) {
+        Ok(code) => code,
+        Err(e) => return Err(e),
+    };
+
+    match u32::try_from(code).ok().and_then(char::from_u32) {
+        Some(character) => Ok(string_cell(ctx, character.to_string())),
+        None => nil(),
     }
 }

@@ -38,7 +38,8 @@ Every call blocks every Fire thread until the disk answers.
 `fs:Metadata` has `size` (`int`, bytes), `is_file`, `is_dir`, `readonly`
 and `modified_ms` (`int` ms since the epoch, or `nil` if the platform does
 not record it), all about what a link points to, and `is_symlink`, about
-`p` itself. So the metadata of a broken link, one that points to nothing, is an
+`p` itself. `mode` has the permission bits, an `int` as in
+[`set_mode`](#links-and-permissions), or `nil` on Windows. So the metadata of a broken link, one that points to nothing, is an
 error, and `exists` is `false` for it.
 
 ## Directories and moving
@@ -54,6 +55,27 @@ error, and `exists` is `false` for it.
 | `copy(from, to)`       | copies a file; returns the bytes copied, `int`               |
 | `rename(from, to)`     | moves a file or directory                                    |
 | `canonical(p)`         | the absolute path with links resolved; an error if it does not exist |
+
+## Links and permissions
+
+| Function                 | Result                                                      |
+|--------------------------|-------------------------------------------------------------|
+| `symlink(target, link)`  | creates `link`, a link to `target`                          |
+| `hard_link(from, to)`    | makes `to` another name of the file `from`                  |
+| `read_link(p)`           | what the link `p` points to, as it was given to `symlink`; an error if `p` is not a link |
+| `set_readonly(p, on)`    | with `true`, nobody can write to it; with `false`, its owner can |
+| `set_mode(p, mode)`      | sets the permission bits, only on unix                      |
+
+- A relative `target` starts at the directory of `link`, not at the current one. It
+  does not have to exist.
+- Windows may only let an administrator, or a system in developer mode, create
+  links. There, a link to a directory is of another kind, which `symlink` chooses by
+  looking at `target`: create the directory first.
+- `mode` is an `int`, and Fire has no numbers in octal, so add the bits: 256, 128 and
+  64 let the owner read, write and execute; 32, 16 and 8, the group; and 4, 2 and 1,
+  the others. `rw-r--r--`, or 644 in octal, is 420, and `rwxr-xr-x`, or 755, is 493.
+- On Windows `set_mode` fails with `fs:set_mode() is only available on unix`.
+- `set_readonly` and `set_mode` follow links.
 
 ## `fs:File`
 
@@ -77,6 +99,9 @@ error, and `exists` is `false` for it.
 | `seek(pos)`       | moves to byte `pos` from the start                                    |
 | `position()`      | the current byte position, `int`                                      |
 | `path()`          | the path it was opened with                                           |
+| `lock()`, `lock_shared()` | locks the file, waiting if needed: see [Locks](#locks)        |
+| `try_lock()`, `try_lock_shared()` | locks it only if there is no need to wait: whether it did |
+| `unlock()`        | releases the lock                                                     |
 | `close()`         | closes it; closing twice does nothing                                 |
 
 `read_line` and `read_all` fail if the text is not UTF-8: use `read_bytes`.
@@ -97,3 +122,27 @@ while line != nil {
 
 f.close();
 ```
+
+### Locks
+
+A lock keeps programs that use the same file from getting in each other's way:
+
+- With `lock()`, no other `fs:File` can have a lock on the file, of any kind.
+- With `lock_shared()`, others can have shared locks, but not the one of `lock()`.
+  It is for who only reads.
+
+`lock()` and `lock_shared()` wait for the others to release theirs, and meanwhile
+**no** thread of the program runs. If the lock is held by another thread of the
+same program, it waits forever. With more than one thread, use this:
+
+```fire
+while !f.try_lock() { threads:yield(); }
+```
+
+- A lock belongs to the `fs:File`, not to the program or to the thread: two
+  `fs:open` of the same file are in each other's way, even in one program.
+- `unlock()` and `close()` release it, and so does the end of the program.
+- On unix locks are only advice: they stop who asks for a lock, not who reads or
+  writes without asking. On Windows they stop those too.
+- Calling `lock()` or `lock_shared()` on a `fs:File` that already has a lock depends on
+  the system: call `unlock()` first.

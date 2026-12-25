@@ -1,0 +1,34 @@
+import("io") as io;
+import("bytes") as bytes;
+import("bits") as bits;
+
+/// The bits of the flags of a message.
+const URGENT = 0;
+const SIGNED = 3;
+
+/// A header: the version, the flags and the size, in the order of the network.
+func header(version, flags, size) {
+    return bytes:encode(version, "u16", "be")
+        .concat([flags])
+        .concat(bytes:encode(size, "u32", "be"));
+}
+
+func main() {
+    var flags = 0b;
+    flags = bits:set(flags, URGENT, true);
+    flags = bits:set(flags, SIGNED, true);
+
+    const data = header(2u, flags, 1500u);
+
+    io:println(data);
+    io:println(bytes:to_hex(data));
+
+    const received = bytes:from_hex("000209000005DC");
+
+    io:println("version:", bytes:decode(received, "u16", "be"));
+    io:println("signed:", bits:get(received[2], SIGNED));
+    io:println("size:", bytes:decode(received, "u32", "be", 3));
+
+    io:println(bits:and(12, 10), bits:or(12, 10), bits:xor(12, 10), bits:not(0));
+    io:println(bits:shr(-8, 1), bits:shl(1u, 10), bits:rotl(129b, 1));
+}

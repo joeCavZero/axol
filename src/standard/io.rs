@@ -1,4 +1,4 @@
-use std::io::{self, BufRead, Read, Write};
+use std::io::{self, BufRead, IsTerminal, Read, Write};
 
 use fire::prelude::*;
 
@@ -8,7 +8,7 @@ use crate::standard::utils::*;
 pub fn setup(fire: &mut FireEnv) -> Result<FireUnit, FireError> {
     let mut module = FireUnit::library();
 
-    let functions: [(&str, AxolNativeFunction); 9] = [
+    let functions: [(&str, AxolNativeFunction); 10] = [
         ("print", print),
         ("println", println),
         ("eprint", eprint),
@@ -18,6 +18,7 @@ pub fn setup(fire: &mut FireEnv) -> Result<FireUnit, FireError> {
         ("read_all", read_all),
         ("read_byte", read_byte),
         ("clear_screen", clear_screen),
+        ("is_terminal", is_terminal),
     ];
 
     for (name, function) in functions {
@@ -135,6 +136,32 @@ fn clear_screen(ctx: &mut FireNativeFunctionCallContext) -> Result<FireBindedCel
         Err(_) => Err(FireError::CannotCallValue(
             "io:clear_screen() failed to write stdout".into(),
         )),
+    }
+}
+
+/// `io:is_terminal(stream)`: whether `"stdin"`, `"stdout"` or `"stderr"` is a
+/// terminal, and not a file or a pipe.
+fn is_terminal(ctx: &mut FireNativeFunctionCallContext) -> Result<FireBindedCell, FireError> {
+    let name = "io:is_terminal";
+
+    match expect_args(ctx, name, 1) {
+        Ok(()) => {}
+        Err(e) => return Err(e),
+    }
+
+    let stream = match arg_string(ctx, name, 0) {
+        Ok(stream) => stream,
+        Err(e) => return Err(e),
+    };
+
+    match stream.as_str() {
+        "stdin" => Ok(bool_cell(io::stdin().is_terminal())),
+        "stdout" => Ok(bool_cell(io::stdout().is_terminal())),
+        "stderr" => Ok(bool_cell(io::stderr().is_terminal())),
+
+        _ => Err(fail(format!(
+            "{name}() got an unknown stream {stream:?}: use \"stdin\", \"stdout\" or \"stderr\""
+        ))),
     }
 }
 

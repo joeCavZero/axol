@@ -26,7 +26,11 @@ functions.
 | [`io`](io.md)             | standard input and output                                             |
 | [`threads`](threads.md)   | green threads: `spawn`, `yield`, `sleep`, and `t.join()`              |
 | [`math`](math.md)         | float functions, `abs`/`min`/`max`/`clamp`, `gcd`/`lcm`, constants    |
-| [`strings`](strings.md)   | text from any value, `from(value)`, and from bytes                    |
+| [`strings`](strings.md)   | text from any value, `from(value)`, from bytes and from a code point  |
+| [`collections`](collections.md) | `Set`, `Deque`, `PriorityQueue` and `SortedMap`                 |
+| [`channels`](channels.md) | passing values between threads                                        |
+| [`bytes`](bytes.md)       | numbers as bytes and back, and hexadecimal                            |
+| [`bits`](bits.md)         | operations on the bits of an integer                                  |
 | [`random`](random.md)     | seedable pseudo-random numbers (not cryptographic)                    |
 | [`time`](time.md)         | clock, UTC dates, formatting and ISO 8601                             |
 | [`os`](os.md)             | platform, environment, current directory, program arguments           |
@@ -50,6 +54,10 @@ Each feature lives in exactly one module:
 | powers                                                    | the `**` operator     |
 | working on a string, vector or map                        | its [methods](../methods.md) |
 | turning a value into text                                 | `strings:from(x)` (what `io:print` writes) |
+| structures of data other than `vec` and `map`             | `collections`         |
+| messages between threads                                  | `channels`            |
+| the bytes of a number                                     | `bytes`               |
+| operations on bits                                        | `bits`                |
 
 ## `nil` means absent, an error means failed
 
@@ -213,6 +221,11 @@ f.read_line();              // error: fs:File.read_line() called on a closed fil
 - The object carries the type in its `__type` field, so `is` works.
 - Closing is explicit. A handle that is never closed stays open until the
   process ends: Fire's collector does not tell Axol when an object dies.
+- The [`collections`](collections.md) and the [`channels`](channels.md) are **not**
+  handles, even if they are objects of exported types too. What they hold is in
+  the program's memory, so they are collected like any other value, and there is
+  nothing to release: a collection has no `close()`, and the one of a channel only
+  tells who receives that nothing else is coming.
 
 ## Structured data and options
 
@@ -232,7 +245,9 @@ f.read_line();              // error: fs:File.read_line() called on a closed fil
 
 Fire's threads are green threads that share one OS thread. A call that
 blocks (reading a large file, waiting for a connection or for a process)
-stops **every** Fire thread until it returns.
+stops **every** Fire thread until it returns. `threads:sleep`, `t.join()` and
+[`c.receive()`](channels.md) wait for the program itself, and stop only the
+thread that calls them.
 
 Modules that wait on the outside world offer `try_*` variants that never
 block: they return `nil` (or an empty result) when nothing is ready yet. Use

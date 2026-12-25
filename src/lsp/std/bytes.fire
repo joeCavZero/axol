@@ -1,0 +1,25 @@
+//! Numbers as bytes, and bytes as text in hexadecimal.
+//!
+//! The types are `"i8"`, `"i16"`, `"i32"` and `"i64"`, for an `int`; `"u8"`, for a
+//! `byte`; `"u16"`, `"u32"` and `"u64"`, for a `uint`; `"f32"` and `"f64"`. The
+//! order of the bytes is `"le"`, the lowest first, or `"be"`, the highest first.
+
+/// The bytes of a number. `type_name` is the type it is written as, and `order` is
+/// `"le"` or `"be"`. Fails if the number does not fit.
+func encode(value: int|uint|byte|f32|f64, type_name: string, order: string) -> vec[byte] {}
+
+/// The number whose bytes start at `offset`, or at 0 if not given. Fails if there
+/// are not enough of them.
+///
+/// Optional: `offset`.
+func decode(bytes: vec[byte], type_name: string, order: string, offset: int) -> int|uint|byte|f32|f64 {}
+
+/// How many bytes a type takes.
+func size(type_name: string) -> int {}
+
+/// The bytes in hexadecimal, two lower case digits for each.
+func to_hex(bytes: vec[byte]) -> string {}
+
+/// The bytes written in hexadecimal, or `nil` if the text is not two digits for
+/// each byte.
+func from_hex(text: string) -> vec[byte]|nil {}

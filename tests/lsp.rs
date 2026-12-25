@@ -2317,7 +2317,21 @@ fn completes_imports() {
     let test = uri_of(&root.join("tests/all.fire"));
 
     let std = [
-        "ffi", "fs", "io", "math", "net", "os", "path", "process", "random", "strings", "threads",
+        "bits",
+        "bytes",
+        "channels",
+        "collections",
+        "ffi",
+        "fs",
+        "io",
+        "math",
+        "net",
+        "os",
+        "path",
+        "process",
+        "random",
+        "strings",
+        "threads",
         "time",
     ];
 

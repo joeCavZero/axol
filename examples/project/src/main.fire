@@ -9,7 +9,6 @@ import("/geometry") as geometry;
 import("/report") as report;
 
 func main() {
-    report:line("oi")
     report:line("square", geometry:square_area(3));
     report:line("rectangle", geometry:rectangle_area(2, 5));
     io:println("shapes known:", geometry:shapes_known());

@@ -21,7 +21,7 @@ pub fn setup(
 ) -> Result<AxolStandardRegistry, FireError> {
     let mut registry = HashMap::new();
 
-    let modules: [(&str, AxolModuleSetup); 10] = [
+    let modules: [(&str, AxolModuleSetup); 14] = [
         ("io", io::setup),
         ("threads", thread::setup),
         ("math", math::setup),
@@ -32,6 +32,10 @@ pub fn setup(
         ("fs", fs::setup),
         ("net", net::setup),
         ("ffi", ffi::setup),
+        ("collections", collections::setup),
+        ("channels", channels::setup),
+        ("bytes", bytes::setup),
+        ("bits", bits::setup),
     ];
 
     for (name, module_setup) in modules {

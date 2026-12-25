@@ -28,3 +28,7 @@ func read_all() -> string {}
 
 /// The next byte of the input, or `nil` at the end.
 func read_byte() -> byte|nil {}
+
+/// Whether `"stdin"`, `"stdout"` or `"stderr"` is a terminal, and not a file or
+/// another program.
+func is_terminal(stream: string) -> bool {}

@@ -1,0 +1,174 @@
+//! Structures of data other than `vec` and `map`. They are values like those: there
+//! is nothing to close. After `freeze()`, only what does not change them works.
+
+/// Values without repetition, in the order they were added. They are of the types
+/// that a map takes as a key: `int`, `uint`, `byte`, `bool` and `string`.
+type Set {
+    /// Adds a value. Whether it was not there yet.
+    func add(self, x: int|uint|byte|bool|string) -> bool {}
+
+    /// Removes a value. Whether it was there. The more values the set has, the
+    /// longer it takes.
+    func remove(self, x: int|uint|byte|bool|string) -> bool {}
+
+    /// Whether `x` is in the set.
+    func has(self, x: int|uint|byte|bool|string) -> bool {}
+
+    /// How many values it has.
+    func len(self) -> int {}
+
+    /// Whether it has no values.
+    func is_empty(self) -> bool {}
+
+    /// Removes every value.
+    func clear(self) -> nil {}
+
+    /// A new vector with the values, in the order they were added.
+    func values(self) -> vec {}
+
+    /// A new set with the values of the two.
+    func union(self, other: Set) -> Set {}
+
+    /// A new set with the values that are in both.
+    func intersection(self, other: Set) -> Set {}
+
+    /// A new set with the values of this one that are not in `other`.
+    func difference(self, other: Set) -> Set {}
+
+    /// Whether `other` has every value of this one.
+    func is_subset(self, other: Set) -> bool {}
+
+    /// Whether this one has every value of `other`.
+    func is_superset(self, other: Set) -> bool {}
+
+    /// Whether no value is in both.
+    func is_disjoint(self, other: Set) -> bool {}
+
+    /// A new set with the same values, which is not frozen.
+    func copy(self) -> Set {}
+}
+
+/// A queue open at both ends. Adding and removing at either one takes the same
+/// time whatever its size.
+type Deque {
+    /// Adds an item after the last one.
+    func push_back(self, x: any) -> nil {}
+
+    /// Adds an item before the first one.
+    func push_front(self, x: any) -> nil {}
+
+    /// Removes the last item and gives it, or `nil` if it is empty.
+    func pop_back(self) -> any {}
+
+    /// Removes the first item and gives it, or `nil` if it is empty. An item may
+    /// be `nil` too: `is_empty` tells one from the other.
+    func pop_front(self) -> any {}
+
+    /// The first item, or `nil` if it is empty.
+    func front(self) -> any {}
+
+    /// The last item, or `nil` if it is empty.
+    func back(self) -> any {}
+
+    /// The item at `index`, counted from the front. Fails if it is not there.
+    func get(self, index: int) -> any {}
+
+    /// How many items it has.
+    func len(self) -> int {}
+
+    /// Whether it has no items.
+    func is_empty(self) -> bool {}
+
+    /// Removes every item.
+    func clear(self) -> nil {}
+
+    /// A new vector with the items, from the front to the back.
+    func values(self) -> vec {}
+}
+
+/// A queue whose items go out by priority, and, with equal ones, in the order
+/// they came.
+type PriorityQueue {
+    /// Adds a value. All the priorities have the type of the first one. `NaN` is
+    /// not a priority.
+    func push(self, value: any, priority: int|uint|byte|f32|f64|string) -> nil {}
+
+    /// Removes the value that comes first and gives it, or `nil` if it is empty.
+    func pop(self) -> any {}
+
+    /// The value that comes first, or `nil` if it is empty.
+    func peek(self) -> any {}
+
+    /// The priority of the value that comes first, or `nil` if it is empty.
+    func peek_priority(self) -> any {}
+
+    /// How many values it has.
+    func len(self) -> int {}
+
+    /// Whether it has no values.
+    func is_empty(self) -> bool {}
+
+    /// Removes every value.
+    func clear(self) -> nil {}
+}
+
+/// A map whose keys are always in order. They are all of the type of the first
+/// one: `int`, `uint`, `byte` or `string`.
+type SortedMap {
+    /// Sets the value of `key`, whether it is there or not.
+    func set(self, key: int|uint|byte|string, value: any) -> nil {}
+
+    /// The value of `key`, or `default` if it is not there: `nil`, if not given.
+    ///
+    /// Optional: `default`.
+    func get(self, key: int|uint|byte|string, default: any) -> any {}
+
+    /// Whether it has `key`.
+    func has(self, key: int|uint|byte|string) -> bool {}
+
+    /// Removes `key` and its value. Whether it was there.
+    func remove(self, key: int|uint|byte|string) -> bool {}
+
+    /// How many keys it has.
+    func len(self) -> int {}
+
+    /// Whether it has no keys.
+    func is_empty(self) -> bool {}
+
+    /// Removes every key.
+    func clear(self) -> nil {}
+
+    /// A new vector with the keys, from the smallest to the largest.
+    func keys(self) -> vec {}
+
+    /// A new vector with the values, in the order of their keys.
+    func values(self) -> vec {}
+
+    /// The smallest key, or `nil` if it is empty.
+    func first_key(self) -> any {}
+
+    /// The largest key, or `nil` if it is empty.
+    func last_key(self) -> any {}
+
+    /// A new vector with the keys from `from` up to, but not including, `to`.
+    func range(self, from: int|uint|byte|string, to: int|uint|byte|string) -> vec {}
+}
+
+/// A new set, with the values of `items` if given.
+///
+/// Optional: `items`.
+func set(items: vec) -> Set {}
+
+/// A new deque, with `items`, from the front to the back, if given.
+///
+/// Optional: `items`.
+func deque(items: vec) -> Deque {}
+
+/// A new priority queue. The option `"order"` is `"min"`, where the smallest
+/// priority goes out first, or `"max"`. Without it, `"min"`.
+///
+/// Optional: `options`.
+func priority_queue(options: map) -> PriorityQueue {}
+
+/// A new map with its keys in order.
+func sorted_map() -> SortedMap {}

@@ -1,0 +1,61 @@
+import("io") as io;
+import("threads") as threads;
+import("channels") as channels;
+
+func produce(c, n) {
+    for (var i = 0; i < n; i++) { c.send(i * i); }
+    c.close();
+}
+
+func one_to_one() {
+    const c = channels:new();
+    threads:spawn(produce, c, 5);
+
+    loop {
+        const x = c.receive();          // only this thread waits
+        if x == nil { break; }
+        io:println(x);
+    }
+}
+
+/// Doubles every number of `jobs` until there are no more.
+func work(jobs, results) {
+    loop {
+        const n = jobs.receive();
+        if n == nil { break; }
+        results.send(n * 2);
+    }
+}
+
+/// Two threads share the jobs. Which one does each is not defined, nor the
+/// order of the results, so they are sorted.
+func two_workers() {
+    const jobs = channels:new();
+    const results = channels:new();
+
+    const first = threads:spawn(work, jobs, results);
+    const second = threads:spawn(work, jobs, results);
+
+    for (var i = 1; i <= 10; i++) { jobs.send(i); }
+    jobs.close();
+
+    first.join();
+    second.join();
+    results.close();
+
+    const all = [];
+
+    loop {
+        const result = results.receive();
+        if result == nil { break; }
+        all.push(result);
+    }
+
+    all.sort();
+    io:println(all);
+}
+
+func main() {
+    one_to_one();
+    two_workers();
+}

@@ -15,6 +15,7 @@
 //! `t.pause()`, `t.resume()`, `t.cancel()`, `t.state()`, `t.is_finished()`,
 //! `t.join()`, `t.get()` / `t.get(default)`.
 
+use std::cell::RefCell;
 use std::time::{Duration, Instant};
 
 use fire::prelude::*;
@@ -51,6 +52,91 @@ pub fn methods() -> [(&'static str, AxolNativeFunction); 7] {
         ("join", join),
         ("get", get),
     ]
+}
+
+// ======================
+// Threads of imported modules
+// ======================
+
+thread_local! {
+    /// The threads started by the initializers that are running, one list for
+    /// each module being imported, the innermost last.
+    static MODULE_THREADS: RefCell<Vec<Vec<FireHeapPtr>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Runs `init`, the initializers of an imported module. Fire runs them apart
+/// from the other threads, and forgets the threads they started when they end.
+/// Here those go on, like the ones that the main file starts: a thread that
+/// waits for a channel can't know that one of them is who sends to it.
+pub fn run_module_init(
+    fire: &mut FireEnv,
+    init: FireHeapPtr,
+    unit: &FireUnit,
+) -> Result<FireBindedCell, FireError> {
+    MODULE_THREADS.with_borrow_mut(|inits| inits.push(Vec::new()));
+
+    let result = fire.run_isolated(init, unit);
+
+    let mut threads = MODULE_THREADS
+        .with_borrow_mut(|inits| inits.pop())
+        .unwrap_or_default();
+
+    let result = match result {
+        Ok(result) => result,
+        Err(e) => return Err(e),
+    };
+
+    threads.retain(|ptr| {
+        matches!(
+            fire.get_heap(*ptr),
+            Some(FireValue::Box(FireBox::Thread(thread))) if !is_done(&thread.state)
+        )
+    });
+
+    fire.active_threads_mut().extend(threads.iter().copied());
+
+    // This module may be imported by the initializers of another one.
+    MODULE_THREADS.with_borrow_mut(|inits| {
+        if let Some(outer) = inits.last_mut() {
+            outer.extend(threads);
+        }
+    });
+
+    recheck_resources(fire);
+
+    Ok(result)
+}
+
+/// Makes every thread that waits for something other than a thread, such as a
+/// channel, look at it again. One that still has to wait just does so.
+///
+/// Waking one thread for each item sent is not enough when the one that woke
+/// is paused or cancelled before it takes the item, or when an item was sent
+/// while the thread that waits was not being scheduled.
+fn recheck_resources(fire: &mut FireEnv) {
+    let threads: Vec<FireHeapPtr> = fire.active_threads().iter().copied().collect();
+
+    for ptr in threads {
+        let target = match fire.get_heap(ptr) {
+            Some(FireValue::Box(FireBox::Thread(thread))) => match thread.state {
+                FireThreadState::Waiting(target) => target,
+                _ => continue,
+            },
+
+            _ => continue,
+        };
+
+        if matches!(
+            fire.get_heap(target),
+            Some(FireValue::Box(FireBox::Thread(_)))
+        ) {
+            continue;
+        }
+
+        if let Ok(FireValue::Box(FireBox::Thread(thread))) = fire.modify_heap(ptr) {
+            thread.state = FireThreadState::Running;
+        }
+    }
 }
 
 // ======================
@@ -99,6 +185,12 @@ fn spawn(ctx: &mut FireNativeFunctionCallContext) -> Result<FireBindedCell, Fire
     let thread_ptr = ctx
         .env_mut()
         .create_thread(function_ptr, 0, params, FireThreadState::Running);
+
+    MODULE_THREADS.with_borrow_mut(|inits| {
+        if let Some(threads) = inits.last_mut() {
+            threads.push(thread_ptr);
+        }
+    });
 
     Ok(FireBinded::Mutable(FireCell::Reference(thread_ptr)))
 }
@@ -240,6 +332,8 @@ fn pause(ctx: &mut FireNativeFunctionCallContext) -> Result<FireBindedCell, Fire
                 thread.state = FireThreadState::Paused;
             }
 
+            recheck_resources(ctx.env_mut());
+
             nil()
         }
 
@@ -280,6 +374,8 @@ fn cancel(ctx: &mut FireNativeFunctionCallContext) -> Result<FireBindedCell, Fir
             if !is_done(&thread.state) {
                 thread.state = FireThreadState::Cancelled;
             }
+
+            recheck_resources(ctx.env_mut());
 
             nil()
         }
@@ -358,15 +454,8 @@ fn join(ctx: &mut FireNativeFunctionCallContext) -> Result<FireBindedCell, FireE
         ));
     }
 
-    // Fire refuses this too, but does not know what the program called.
-    match thread_ref(ctx, current) {
-        Ok(thread) if !thread.native_call_floors.is_empty() => {
-            return Err(fail(
-                "join() can't wait inside a function called by a method, such as v.transform(f): no other thread runs until the method returns",
-            ));
-        }
-
-        Ok(_) => {}
+    match expect_can_wait(ctx, "join") {
+        Ok(()) => {}
         Err(e) => return Err(e),
     }
 
@@ -379,10 +468,23 @@ fn join(ctx: &mut FireNativeFunctionCallContext) -> Result<FireBindedCell, FireE
     }
 }
 
+/// Fails if the current thread can't wait, which is the case inside a function
+/// that native code called. Fire refuses it too, but does not know what the
+/// program called.
+pub fn expect_can_wait(ctx: &FireNativeFunctionCallContext, name: &str) -> Result<(), FireError> {
+    match thread_ref(ctx, ctx.thread()) {
+        Ok(thread) if !thread.native_call_floors.is_empty() => Err(fail(format!(
+            "{name}() can't wait inside a function called by a method, such as v.transform(f): no other thread runs until the method returns"
+        ))),
+
+        Ok(_) => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
 /// Makes sure the scheduler runs a thread, and the ones it waits for. While
 /// the initializers of an imported module run, Fire only schedules the
-/// threads they start, and forgets those when they end: joining a thread
-/// from the other side would wait forever.
+/// threads they start: joining one from outside would wait forever.
 fn schedule(ctx: &mut FireNativeFunctionCallContext, ptr: FireHeapPtr) {
     let mut next = Some(ptr);
 

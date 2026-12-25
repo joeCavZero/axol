@@ -195,6 +195,33 @@ type String {
     /// The bytes of the string in UTF-8.
     func bytes(self) -> vec[byte] {}
 
+    /// The code point of the character at `index`: 97 for `"a"`.
+    /// `strings:from_code` is the reverse.
+    func code(self, index: int) -> int {}
+
+    /// Whether every character is a letter. `false` if it is empty.
+    func is_alphabetic(self) -> bool {}
+
+    /// Whether every character is a number of any script, or a fraction such as
+    /// `"½"`. `false` if it is empty. For `0` to `9`, use `is_digit`.
+    func is_numeric(self) -> bool {}
+
+    /// Whether every character is a letter or a number. `false` if it is empty.
+    func is_alphanumeric(self) -> bool {}
+
+    /// Whether every character is a space, a line ending or the like. `false` if
+    /// it is empty.
+    func is_whitespace(self) -> bool {}
+
+    /// Whether every character is an upper case letter. `false` if it is empty.
+    func is_upper(self) -> bool {}
+
+    /// Whether every character is a lower case letter. `false` if it is empty.
+    func is_lower(self) -> bool {}
+
+    /// Whether every character is one of `0` to `9`. `false` if it is empty.
+    func is_digit(self) -> bool {}
+
     /// The number in the string, or `nil` if it is not an `int`. Spaces are not
     /// skipped.
     func parse_int(self) -> int|nil {}

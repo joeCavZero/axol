@@ -22,6 +22,7 @@ dependencies = [
 [[package]]
 name = "fire"
 version = "0.1.0"
+source = "git+https://github.com/joeCavZero/fire.git?branch=stable#6f57e39cb15ca1e563e4e319f725c0dbf0b43c9f"
 
 [[package]]
 name = "windows-link"

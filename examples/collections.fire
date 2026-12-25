@@ -1,0 +1,59 @@
+import("io") as io;
+import("collections") as collections;
+
+func sets() {
+    const ana = collections:set(["rust", "fire", "c"]);
+    const bia = collections:set(["fire", "go"]);
+
+    ana.add("fire");    // it is there already
+
+    io:println("both know:", ana.intersection(bia).values());
+    io:println("one of them knows:", ana.union(bia).values());
+    io:println("only the first knows:", ana.difference(bia));
+}
+
+/// The last `size` lines, with a deque that never grows past that.
+func tail(lines, size) {
+    const last = collections:deque();
+
+    for (var i = 0; i < lines.len(); i++) {
+        last.push_back(lines[i]);
+
+        if last.len() > size { last.pop_front(); }
+    }
+
+    return last;
+}
+
+func priorities() {
+    const tasks = collections:priority_queue({"order" = "max"});
+
+    tasks.push("sweep the floor", 1);
+    tasks.push("put out the fire", 9);
+    tasks.push("water the plants", 1);
+
+    while !tasks.is_empty() {
+        const priority = tasks.peek_priority();
+        io:println(priority, tasks.pop());
+    }
+}
+
+func scores() {
+    const names = collections:sorted_map();
+
+    names.set(72, "Caio");
+    names.set(95, "Ana");
+    names.set(58, "Davi");
+    names.set(81, "Bia");
+
+    io:println("in order:", names.values());
+    io:println("from 60 to 90:", names.range(60, 90));
+    io:println("best:", names.get(names.last_key()));
+}
+
+func main() {
+    sets();
+    io:println("tail:", tail(["a", "b", "c", "d", "e"], 2));
+    priorities();
+    scores();
+}

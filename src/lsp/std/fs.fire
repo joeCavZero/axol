@@ -21,6 +21,9 @@ type Metadata {
     /// When it last changed, in milliseconds since 1970, or `nil` if the system
     /// does not say.
     var modified_ms: int|nil;
+
+    /// The permission bits, as in `chmod`, or `nil` on Windows.
+    var mode: int|nil;
 }
 
 /// An open file, from `open`. After `close`, everything but `close` fails.
@@ -52,6 +55,23 @@ type File {
 
     /// The path it was opened with.
     func path(self) -> string {}
+
+    /// Locks the file for this `File` only. It waits while another one has a
+    /// lock, and stops every thread of the program: see `try_lock`.
+    func lock(self) -> nil {}
+
+    /// Locks the file, but lets others have shared locks too. It waits, and stops
+    /// every thread, while another one has it for itself.
+    func lock_shared(self) -> nil {}
+
+    /// `lock` that never waits: whether it got the lock.
+    func try_lock(self) -> bool {}
+
+    /// `lock_shared` that never waits: whether it got the lock.
+    func try_lock_shared(self) -> bool {}
+
+    /// Releases the lock. Closing the file does it too.
+    func unlock(self) -> nil {}
 
     /// Closes the file. Closing it again does nothing.
     func close(self) -> nil {}
@@ -116,6 +136,24 @@ func rename(from: string, to: string) -> nil {}
 
 /// The absolute path, with links resolved. Fails if there is nothing there.
 func canonical(path: string) -> string {}
+
+/// Creates `link`, a link to `target`. A relative `target` starts at the folder of
+/// `link`, and does not have to exist. Windows may ask for a permission.
+func symlink(target: string, link: string) -> nil {}
+
+/// Makes `to` another name of the file `from`.
+func hard_link(from: string, to: string) -> nil {}
+
+/// The path that a link points to, as it was given to `symlink`. Fails if it is
+/// not a link.
+func read_link(path: string) -> string {}
+
+/// Forbids writing to a file, or allows it again to its owner.
+func set_readonly(path: string, on: bool) -> nil {}
+
+/// Changes the permission bits, as `chmod` does: 420 is `rw-r--r--` (644 in
+/// octal). Only on unix: it fails on Windows.
+func set_mode(path: string, mode: int) -> nil {}
 
 /// Opens a file. `mode` is `"read"`, `"write"` (creates or empties it),
 /// `"append"` (creates it if needed) or `"read_write"` (it must exist).

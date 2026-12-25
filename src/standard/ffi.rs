@@ -137,7 +137,7 @@ mod trampolines {
 
 /// A C type in a signature, named by a string in Fire.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CType {
+pub(crate) enum CType {
     Void,
     Bool,
     I8,
@@ -183,7 +183,7 @@ const TYPES: [(&str, CType); 18] = [
 const C_LONG_BITS: u32 = if cfg!(windows) { 32 } else { 64 };
 
 impl CType {
-    fn parse(name: &str) -> Result<Self, String> {
+    pub(crate) fn parse(name: &str) -> Result<Self, String> {
         match TYPES.iter().find(|(type_name, _)| *type_name == name) {
             Some((_, ctype)) => Ok(*ctype),
 
@@ -198,7 +198,7 @@ impl CType {
         }
     }
 
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match TYPES.iter().find(|(_, ctype)| *ctype == self) {
             Some((name, _)) => name,
             None => "?",
@@ -216,7 +216,7 @@ impl CType {
     }
 
     /// The size in memory (`void` has none).
-    fn size(self) -> Option<usize> {
+    pub(crate) fn size(self) -> Option<usize> {
         match self {
             Self::Void => None,
             Self::Bool | Self::I8 | Self::U8 => Some(1),
@@ -256,7 +256,7 @@ impl CType {
 
 /// A value crossing the boundary, independent of Fire.
 #[derive(Debug, Clone, PartialEq)]
-enum FfiValue {
+pub(crate) enum FfiValue {
     Nil,
     Bool(bool),
     Int(i64),
@@ -401,6 +401,29 @@ fn from_raw(ctype: CType, raw: RawRet) -> Result<FfiValue, String> {
 
         _ => Err("the result does not match its declared type".to_string()),
     }
+}
+
+/// The bits of `value` as the number type `ctype`, in the low bytes. Out of
+/// range is an error, as in a call. For `bytes`.
+pub(crate) fn number_to_bits(ctype: CType, value: &FfiValue) -> Result<u64, String> {
+    match to_raw(ctype, value, &mut Vec::new()) {
+        Ok(RawArg::I(bits)) => Ok(bits),
+        Ok(RawArg::D(v)) => Ok(v.to_bits()),
+        Ok(RawArg::S(v)) => Ok(u64::from(v.to_bits())),
+        Err(problem) => Err(problem),
+    }
+}
+
+/// The value of the number type `ctype` with these bits: the reverse of
+/// `number_to_bits`.
+pub(crate) fn number_from_bits(ctype: CType, bits: u64) -> Result<FfiValue, String> {
+    let raw = match ctype {
+        CType::F32 => RawRet::S(f32::from_bits(bits as u32)),
+        CType::F64 => RawRet::D(f64::from_bits(bits)),
+        _ => RawRet::I(bits),
+    };
+
+    from_raw(ctype, raw)
 }
 
 /// A checked signature with its trampoline.
@@ -1173,7 +1196,10 @@ fn write_bytes(ctx: &mut FireNativeFunctionCallContext) -> Result<FireBindedCell
 // Fire values
 // ======================
 
-fn cell_to_ffi(ctx: &FireNativeFunctionCallContext, cell: &FireCell) -> Result<FfiValue, String> {
+pub(crate) fn cell_to_ffi(
+    ctx: &FireNativeFunctionCallContext,
+    cell: &FireCell,
+) -> Result<FfiValue, String> {
     match deref_cell(ctx, cell) {
         FireCell::Nil => Ok(FfiValue::Nil),
         FireCell::Bool(v) => Ok(FfiValue::Bool(v)),
@@ -1190,7 +1216,10 @@ fn cell_to_ffi(ctx: &FireNativeFunctionCallContext, cell: &FireCell) -> Result<F
     }
 }
 
-fn ffi_to_cell(ctx: &mut FireNativeFunctionCallContext, value: FfiValue) -> FireBindedCell {
+pub(crate) fn ffi_to_cell(
+    ctx: &mut FireNativeFunctionCallContext,
+    value: FfiValue,
+) -> FireBindedCell {
     match value {
         FfiValue::Nil => nil_cell(),
         FfiValue::Bool(v) => bool_cell(v),

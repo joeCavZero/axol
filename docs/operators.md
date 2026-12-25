@@ -45,6 +45,9 @@ Without the method, the error says which one is missing:
 cannot apply '+' to object and object: the left type has no __add
 ```
 
+The numbers of Fire have no operators for their **bits**: `6 & 3` is an error. Those
+operations are functions of [`bits`](std/bits.md), such as `bits:and(6, 3)`.
+
 ## Equality
 
 Without `__equal`, two objects are equal only if they are the same object. With

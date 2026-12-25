@@ -12,7 +12,7 @@ use fire::prelude::*;
 
 use super::*;
 
-pub const METHODS: [AxolMethod; 29] = [
+pub const METHODS: [AxolMethod; 37] = [
     ("len", len),
     ("byte_len", byte_len),
     ("is_empty", is_empty),
@@ -37,6 +37,14 @@ pub const METHODS: [AxolMethod; 29] = [
     ("pad_end", pad_end),
     ("chars", chars),
     ("bytes", bytes),
+    ("code", code),
+    ("is_alphabetic", is_alphabetic),
+    ("is_numeric", is_numeric),
+    ("is_alphanumeric", is_alphanumeric),
+    ("is_whitespace", is_whitespace),
+    ("is_upper", is_upper),
+    ("is_lower", is_lower),
+    ("is_digit", is_digit),
     ("parse_int", parse_int),
     ("parse_uint", parse_uint),
     ("parse_float", parse_float),
@@ -135,6 +143,75 @@ fn is_empty(ctx: &mut FireNativeFunctionCallContext) -> Result<FireBindedCell, F
     match texts(ctx, "is_empty", 0) {
         Ok(values) => Ok(bool_cell(values[0].is_empty())),
         Err(e) => Err(e),
+    }
+}
+
+// ======================
+// Kinds of characters
+// ======================
+
+/// A method without arguments: whether there is some character and `is` is true
+/// for every one.
+fn every_char(
+    ctx: &FireNativeFunctionCallContext,
+    name: &str,
+    is: fn(char) -> bool,
+) -> Result<FireBindedCell, FireError> {
+    match text_with_args(ctx, name, 0) {
+        Ok(s) => Ok(bool_cell(!s.is_empty() && s.chars().all(is))),
+        Err(e) => Err(e),
+    }
+}
+
+fn is_alphabetic(ctx: &mut FireNativeFunctionCallContext) -> Result<FireBindedCell, FireError> {
+    every_char(ctx, "is_alphabetic", char::is_alphabetic)
+}
+
+/// Numbers of any script, and fractions: `"½"` and `"٣"` too.
+fn is_numeric(ctx: &mut FireNativeFunctionCallContext) -> Result<FireBindedCell, FireError> {
+    every_char(ctx, "is_numeric", char::is_numeric)
+}
+
+fn is_alphanumeric(ctx: &mut FireNativeFunctionCallContext) -> Result<FireBindedCell, FireError> {
+    every_char(ctx, "is_alphanumeric", char::is_alphanumeric)
+}
+
+fn is_whitespace(ctx: &mut FireNativeFunctionCallContext) -> Result<FireBindedCell, FireError> {
+    every_char(ctx, "is_whitespace", char::is_whitespace)
+}
+
+fn is_upper(ctx: &mut FireNativeFunctionCallContext) -> Result<FireBindedCell, FireError> {
+    every_char(ctx, "is_upper", char::is_uppercase)
+}
+
+fn is_lower(ctx: &mut FireNativeFunctionCallContext) -> Result<FireBindedCell, FireError> {
+    every_char(ctx, "is_lower", char::is_lowercase)
+}
+
+/// Only `0` to `9`: what `parse_int` can read.
+fn is_digit(ctx: &mut FireNativeFunctionCallContext) -> Result<FireBindedCell, FireError> {
+    every_char(ctx, "is_digit", |c| c.is_ascii_digit())
+}
+
+/// `s.code(i)`: the code point of the character at `i`.
+fn code(ctx: &mut FireNativeFunctionCallContext) -> Result<FireBindedCell, FireError> {
+    let s = match text_with_args(ctx, "code", 1) {
+        Ok(s) => s,
+        Err(e) => return Err(e),
+    };
+
+    let index = match index_argument(ctx, "code", 1) {
+        Ok(index) => index,
+        Err(e) => return Err(e),
+    };
+
+    match s.chars().nth(index) {
+        Some(character) => Ok(int_cell(usize_to_int(character as usize))),
+
+        None => Err(fail(format!(
+            "code() index {index} is out of range for a string of {} characters",
+            s.chars().count()
+        ))),
     }
 }
 

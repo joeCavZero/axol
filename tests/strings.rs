@@ -248,3 +248,136 @@ fn the_module_only_builds_strings() {
         );
     }
 }
+
+#[test]
+fn kinds_of_characters() {
+    let methods = [
+        "is_alphabetic",
+        "is_numeric",
+        "is_alphanumeric",
+        "is_whitespace",
+        "is_upper",
+        "is_lower",
+        "is_digit",
+    ];
+
+    // The string, and the methods that are true for it.
+    let cases: [(&str, &[&str]); 16] = [
+        ("", &[]),
+        ("abc", &["is_alphabetic", "is_alphanumeric", "is_lower"]),
+        ("ABC", &["is_alphabetic", "is_alphanumeric", "is_upper"]),
+        ("aB", &["is_alphabetic", "is_alphanumeric"]),
+        ("ação", &["is_alphabetic", "is_alphanumeric", "is_lower"]),
+        ("ÉÃ", &["is_alphabetic", "is_alphanumeric", "is_upper"]),
+        ("日本", &["is_alphabetic", "is_alphanumeric"]),
+        ("a1", &["is_alphanumeric"]),
+        ("a b", &[]),
+        ("a_b", &[]),
+        ("0123456789", &["is_numeric", "is_alphanumeric", "is_digit"]),
+        ("½", &["is_numeric", "is_alphanumeric"]),
+        ("٣", &["is_numeric", "is_alphanumeric"]),
+        ("-1", &[]),
+        (" \\t\\n\u{a0}", &["is_whitespace"]),
+        ("😀", &[]),
+    ];
+
+    let mut body = String::new();
+    let mut expected = String::new();
+
+    for (text, yes) in cases {
+        for method in methods {
+            body.push_str(&format!("io:println(\"{text}\".{method}());\n"));
+            expected.push_str(&format!("{}\n", yes.contains(&method)));
+        }
+    }
+
+    let out = strings_ok("strings_kinds", &body);
+
+    for (at, (got, want)) in out.lines().zip(expected.lines()).enumerate() {
+        let (text, _) = cases[at / methods.len()];
+        let method = methods[at % methods.len()];
+
+        assert_eq!(got, want, "{text:?}.{method}()");
+    }
+
+    assert_eq!(out, expected);
+
+    let err = strings_err("strings_kinds_arity", "\"a\".is_digit(1);");
+    assert!(
+        err.starts_with("error: is_digit() takes no arguments\n"),
+        "{err}"
+    );
+}
+
+#[test]
+fn code_points() {
+    let out = strings_ok(
+        "strings_codes",
+        r#"
+        io:println("a".code(0), "aç😀".code(1), "aç😀".code(2));
+        io:println(strings:from_code(97), strings:from_code(231), strings:from_code(128512));
+        io:println(strings:from_code("é".code(0)) == "é", strings:from_code(1114111).code(0));
+        io:println(strings:from_code(55296), strings:from_code(57343), strings:from_code(1114112), strings:from_code(-1));
+        io:println(strings:from_code(0).len(), strings:from_code(4294967393));
+        "#,
+    );
+
+    assert_eq!(
+        out,
+        "97 231 128512\na ç 😀\ntrue 1114111\nnil nil nil nil\n1 nil\n"
+    );
+
+    for (body, expected) in [
+        (
+            "\"ação\".code(4);",
+            "code() index 4 is out of range for a string of 4 characters",
+        ),
+        (
+            "\"a\".code(-1);",
+            "code() expected a non-negative int as argument 1, got -1",
+        ),
+        (
+            "\"a\".code(\"b\");",
+            "code() expected an int as argument 1, got string",
+        ),
+        ("\"a\".code();", "code() expected 1 argument, got 0"),
+        (
+            "strings:from_code(97u);",
+            "strings:from_code() expected an int as argument 1, got uint",
+        ),
+    ] {
+        let err = strings_err("strings_code_errors", body);
+
+        assert!(err.starts_with(&format!("error: {expected}\n")), "{err}");
+    }
+}
+
+/// The output of a test is not a terminal.
+#[test]
+fn io_is_terminal() {
+    let out = strings_ok(
+        "io_is_terminal",
+        "io:println(io:is_terminal(\"stdin\"), io:is_terminal(\"stdout\"), io:is_terminal(\"stderr\"));",
+    );
+
+    assert_eq!(out, "false false false\n");
+
+    for (body, expected) in [
+        (
+            "io:is_terminal(\"screen\");",
+            "io:is_terminal() got an unknown stream \"screen\": use \"stdin\", \"stdout\" or \"stderr\"",
+        ),
+        (
+            "io:is_terminal(1);",
+            "io:is_terminal() expected a string as argument 1, got int",
+        ),
+        (
+            "io:is_terminal();",
+            "io:is_terminal() expected 1 argument, got 0",
+        ),
+    ] {
+        let err = strings_err("io_is_terminal_errors", body);
+
+        assert!(err.starts_with(&format!("error: {expected}\n")), "{err}");
+    }
+}

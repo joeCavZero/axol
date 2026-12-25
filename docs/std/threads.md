@@ -35,6 +35,11 @@ func main() {
 When `main` returns, the program ends, and the threads still running are
 abandoned.
 
+Threads pass values to each other with [`channels`](channels.md).
+
+A thread that an imported module starts in its globals goes on after the import, as
+one started in the main file does.
+
 ## Methods of a thread
 
 | Method          | Description                                                       |
@@ -62,7 +67,8 @@ var v = try t.join() else 0;   // 0 if t failed
 - Inside a function called by a method, such as `v.transform(f)`, no other
   thread runs, so `join()` is an error if the thread is not done yet.
 - Two threads that join each other, or a join of a thread that stays paused,
-  wait forever.
+  wait forever. Only when one of the threads waits for a channel does the program
+  notice that none can go on, and [end](channels.md#waiting).
 
 ## When a thread fails
 

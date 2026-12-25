@@ -1,0 +1,29 @@
+//! Channels: queues that threads use to pass values to each other.
+
+/// A queue between threads, without a limit of size.
+type Channel {
+    /// Adds an item to the end, and never waits. Fails if the channel is closed,
+    /// or if `x` is `nil`.
+    func send(self, x: any) -> nil {}
+
+    /// Removes the first item and gives it. If there is none, this thread waits
+    /// for one while the others run. `nil` when the channel is closed and empty.
+    func receive(self) -> any {}
+
+    /// Removes the first item and gives it, or `nil` if there is none now. It
+    /// never waits.
+    func try_receive(self) -> any {}
+
+    /// Ends the channel: nothing else can be sent, but what is there can be
+    /// received. Closing it again does nothing.
+    func close(self) -> nil {}
+
+    /// Whether it was closed. It may still have items.
+    func is_closed(self) -> bool {}
+
+    /// How many items were sent and not received yet.
+    func len(self) -> int {}
+}
+
+/// A new channel, open and empty.
+func new() -> Channel {}

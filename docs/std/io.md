@@ -52,6 +52,7 @@ All of them return `nil`.
 | a `vec`             | `[1, 2]`                                                        |
 | a `map`             | `{"a" = 1, "b" = 2}`, in the order the keys were added          |
 | an object           | what its [`__string`](../constructors.md) returns, or `object {x = 1}` with its fields by name, without methods |
+| a [collection](collections.md) or a [channel](channels.md) | its type and what is in it: `collections:Deque [1, 2]` |
 | a module            | `module {...}`, with its members by name                        |
 | a type, a function  | `<type>`, `<function>`                                          |
 
@@ -80,4 +81,14 @@ while line != nil {
     io:println(line.len(), line);
     line = io:read_line();
 }
+```
+
+## Terminal
+
+`is_terminal(stream)` says whether `"stdin"`, `"stdout"` or `"stderr"` is a terminal,
+a `bool`. It is `false` for a file or for another program, as in `axol run a.fire |
+less`. Any other `stream` is an error.
+
+```fire
+if io:is_terminal("stdout") { io:clear_screen(); }
 ```

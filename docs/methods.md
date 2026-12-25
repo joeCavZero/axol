@@ -165,12 +165,27 @@ bytes, except `byte_len`: `"ação".len()` is 4 and `"ação".byte_len()` is 6.
 | `slice(start, end)`                   | characters `start` up to, not including, `end`               |
 | `pad_start(width, fill)`              | `fill` (exactly one character) before it, up to `width` characters |
 | `pad_end(width, fill)`                | the same, after it                                           |
+| `code(i)`                             | the code point of the character at `i`, `int`: `"a".code(0)` is 97 |
+| `is_alphabetic()`, `is_alphanumeric()` | whether every character is a letter, or a letter or a number |
+| `is_digit()`                          | whether every character is one of `0` to `9`                 |
+| `is_numeric()`                        | the same for the numbers of any script, `"½"` included       |
+| `is_upper()`, `is_lower()`            | whether every character is an upper case, or lower case, letter |
+| `is_whitespace()`                     | whether every character is a space, a line ending or the like |
 | `parse_int()`, `parse_uint()`, `parse_float()` | the `int`, `uint` or `f64`, or `nil`                |
 | `freeze()`                            | the string itself                                            |
 | `is_frozen()`                         | `true`                                                       |
 
 There is no implicit trim: `" 1".parse_int()` is `nil`. `parse_float` also
 accepts `"-2e3"`, `"inf"` and `"NaN"`.
+
+The `is_*` methods about characters look at all of them, by the rules of Unicode, and
+are `false` for `""`. So `"Ana".is_upper()` is `false`, and so is
+`"A1".is_upper()`, since `1` has no case.
+
+To read numbers, use `is_digit()`: `is_numeric()` is also `true` for `"½"` and `"٣"`,
+which `parse_int()` does not read.
+
+`strings:from_code(n)` is the reverse of `code(i)`.
 
 Turning other values into strings is in the [`strings`](std/strings.md)
 module.
