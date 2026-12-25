@@ -44,7 +44,7 @@ There is no ready-made program to download yet. You need Rust 1.89 or newer to
 build it, and `git` to use libraries from git.
 
 ```sh
-cargo install --locked --git https://github.com/joeCavZero/axol
+cargo install --locked --git https://github.com/joeCavZero/axol --branch stable
 ```
 
 Check that it works:

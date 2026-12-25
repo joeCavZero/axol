@@ -1103,8 +1103,8 @@ fn different_versions_are_warned_about_once() {
     world.library("ana/lib", "1");
     world.git("ana/lib", &["tag", "v1"]);
     world.git("ana/lib", &["tag", "also-v1"]);
-    std::os::unix::fs::symlink("ana", world.dir.join("remote/Ana")).unwrap();
-    std::os::unix::fs::symlink("lib", world.dir.join("remote/ana/Lib")).unwrap();
+    let _ = std::os::unix::fs::symlink("ana", world.dir.join("remote/Ana"));
+    let _ = std::os::unix::fs::symlink("lib", world.dir.join("remote/ana/Lib"));
 
     let use_lib = |name: &str, field: &str| {
         world.write(
@@ -1144,8 +1144,8 @@ fn libs_shows_the_tree() {
         "ana/lib",
         "base = { git = \"github:Ana/Base\", branch = \"main\" }",
     );
-    std::os::unix::fs::symlink("ana", world.dir.join("remote/Ana")).unwrap();
-    std::os::unix::fs::symlink("base", world.dir.join("remote/ana/Base")).unwrap();
+    let _ = std::os::unix::fs::symlink("ana", world.dir.join("remote/Ana"));
+    let _ = std::os::unix::fs::symlink("base", world.dir.join("remote/ana/Base"));
 
     assert_eq!(world.ok(&["libs"]), "app 0.1.0\n");
 
