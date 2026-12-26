@@ -1,0 +1,128 @@
+name: Release
+
+# A push to `stable` publishes the version of `Cargo.toml`, if it was not
+# published yet. Started by hand, it builds everything and publishes nothing.
+on:
+  push:
+    branches: [stable]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      build: ${{ steps.version.outputs.build }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[0].version')
+          tags=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name')
+          build=true
+          if [ "$GITHUB_EVENT_NAME" = push ] && grep -qxF "v$version" <<< "$tags"; then
+            build=false
+            echo "::notice::v$version was already published: nothing to do."
+          fi
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+
+  axol:
+    name: axol-${{ matrix.name }}
+    needs: version
+    if: needs.version.outputs.build == 'true'
+    runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container }}
+    timeout-minutes: 45
+    strategy:
+      matrix:
+        include:
+          # Debian 12, so that it also runs on systems older than ubuntu-latest.
+          - { name: linux-x64, os: ubuntu-latest, container: "rust:1-bookworm" }
+          - { name: windows-x64, os: windows-latest }
+          - { name: macos-arm64, os: macos-latest }
+          - { name: macos-x64, os: macos-26-intel }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - name: Put the C runtime inside the Windows program
+        if: runner.os == 'Windows'
+        run: echo "RUSTFLAGS=-C target-feature=+crt-static" >> "$GITHUB_ENV"
+      - name: Test
+        run: cargo test --locked --no-fail-fast
+      - name: Build
+        run: cargo build --release --locked
+      - name: Pack
+        run: |
+          mkdir dist
+          if [ "$RUNNER_OS" = Windows ]; then
+            7z a dist/axol-${{ matrix.name }}.zip ./target/release/axol.exe ./LICENSE
+          else
+            tar -czf dist/axol-${{ matrix.name }}.tar.gz -C target/release axol -C "$PWD" LICENSE
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: axol-${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error
+
+  extensions:
+    needs: version
+    if: needs.version.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          repository: joeCavZero/fire
+          ref: stable
+          path: fire
+      - name: Pack
+        run: |
+          mkdir dist
+          (cd fire/fire-highlighting && npx --yes @vscode/vsce@3 package --allow-missing-repository --out "$GITHUB_WORKSPACE/dist/fire-highlighting.vsix")
+          cd axol-vscode
+          npm ci
+          npx --yes @vscode/vsce@3 package --allow-missing-repository --out "$GITHUB_WORKSPACE/dist/axol-vscode.vsix"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: extensions
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    needs: [version, axol, extensions]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/stable'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          cd dist
+          sha256sum * > SHA256SUMS
+          gh release create "$TAG" * --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Axol $TAG" --generate-notes

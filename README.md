@@ -40,17 +40,49 @@ projects, libraries, tests and editor support.
 
 ## Install
 
-There is no ready-made program to download yet. You need Rust 1.89 or newer to
-build it, and `git` to use libraries from git.
+The programs, ready to use, are in the
+[latest release](https://github.com/joeCavZero/axol/releases/latest). You only need
+`git` to use libraries from git.
+
+| File | System |
+|------|--------|
+| `axol-linux-x64.tar.gz` | Linux x64, with glibc 2.35 or newer, as in Ubuntu 22.04 |
+| `axol-windows-x64.zip` | Windows x64 |
+| `axol-macos-arm64.tar.gz` | Mac with Apple Silicon |
+| `axol-macos-x64.tar.gz` | Mac with Intel |
+
+On Linux and macOS, change the name of the file to the one of your system:
 
 ```sh
-cargo install --locked --git https://github.com/joeCavZero/axol --branch stable
+sudo mkdir -p /usr/local/bin
+curl -fL https://github.com/joeCavZero/axol/releases/latest/download/axol-linux-x64.tar.gz | sudo tar -xzo -C /usr/local/bin axol
 ```
+
+On Windows, in PowerShell. Open another terminal afterwards:
+
+```powershell
+$dir = "$env:LOCALAPPDATA\Programs\axol"
+New-Item -ItemType Directory -Force $dir | Out-Null
+curl.exe -fL https://github.com/joeCavZero/axol/releases/latest/download/axol-windows-x64.zip -o "$env:TEMP\axol.zip"
+Expand-Archive -Force "$env:TEMP\axol.zip" $dir
+$path = [Environment]::GetEnvironmentVariable("Path", "User")
+if (";$path;" -notlike "*;$dir;*") { [Environment]::SetEnvironmentVariable("Path", "$dir;$path", "User") }
+```
+
+> **The programs are not signed.** On macOS, download them with the `curl` above:
+> the system blocks what was downloaded by the browser. On Windows, SmartScreen may
+> show a warning.
 
 Check that it works:
 
 ```sh
 axol version
+```
+
+On other systems, build it, with Rust 1.89 or newer:
+
+```sh
+cargo install --locked --git https://github.com/joeCavZero/axol --branch stable
 ```
 
 ## Getting started
@@ -242,6 +274,20 @@ Cargo downloads Fire by itself. The program is built in `target/release`.
 The tests run on Linux, Windows and macOS on every push to the `dev` branch and
 on every pull request.
 
+### Releasing
+
+With the tests of `dev` passing, this publishes the version of `Cargo.toml`, if it
+was not published yet:
+
+```sh
+git push origin dev:stable
+```
+
+The extension with the colors comes from the `stable` branch of Fire.
+
+`Release` can also be started by hand, in the Actions tab: it builds everything and
+publishes nothing.
+
 ## Status
 
 Version 0.1.0, in development. The language and the standard library may still
@@ -252,4 +298,5 @@ whole processor core while it waits.
 
 ## License
 
-Axol is under the [MIT License](LICENSE).
+Axol is under the [MIT License](LICENSE). The program includes the library
+[`colored`](https://github.com/colored-rs/colored), which is under the MPL 2.0.

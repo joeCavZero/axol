@@ -29,7 +29,26 @@ stdin and stdout.
 
 Two extensions: `fire-highlighting`, from the Fire repository, knows the `.fire`
 files and their colors; `axol-vscode`, from this one, starts `axol lsp`. Neither
-is in the Marketplace: you build and install them, with Node.js and npm. Here,
+is in the Marketplace, but both are in each release of Axol:
+
+1. [Install `axol`](../README.md#install).
+
+2. Download
+   [`fire-highlighting.vsix`](https://github.com/joeCavZero/axol/releases/latest/download/fire-highlighting.vsix)
+   and [`axol-vscode.vsix`](https://github.com/joeCavZero/axol/releases/latest/download/axol-vscode.vsix).
+
+3. Install them in this order, since the second one needs the first:
+
+   ```sh
+   code --install-extension fire-highlighting.vsix
+   code --install-extension axol-vscode.vsix
+   ```
+
+4. If VS Code was open, run `Developer: Reload Window` from the Command Palette.
+
+With `axol` in the `PATH`, there is no need to set `axol.path`.
+
+To work on their code, build them instead, with Rust, Node.js and npm. Here,
 `<axol>` and `<fire>` are the folders where you have each repository:
 
 ```sh

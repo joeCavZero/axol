@@ -32,8 +32,27 @@ one needs.
 
 ## Install
 
-You need Rust, Node.js with npm, and the `fire` and `axol` repositories. Here,
-`<fire>` and `<axol>` are the folders where you have them.
+1. [Install `axol`](https://github.com/joeCavZero/axol#install).
+
+2. Download
+   [`fire-highlighting.vsix`](https://github.com/joeCavZero/axol/releases/latest/download/fire-highlighting.vsix)
+   and [`axol-vscode.vsix`](https://github.com/joeCavZero/axol/releases/latest/download/axol-vscode.vsix).
+
+3. Install them in this order, since the second one needs the first:
+
+   ```sh
+   code --install-extension fire-highlighting.vsix
+   code --install-extension axol-vscode.vsix
+   ```
+
+4. If VS Code was open, run `Developer: Reload Window` from the Command Palette.
+
+With `axol` in the `PATH`, there is no need to set `axol.path`.
+
+### Building from the code
+
+To work on the code, you need Rust, Node.js with npm, and the `fire` and `axol`
+repositories. Here, `<fire>` and `<axol>` are the folders where you have them.
 
 1. Build Axol. The program is `<axol>/target/release/axol` (`axol.exe` on
    Windows).
@@ -105,4 +124,4 @@ closed.
 
 If there are errors but nothing shows up with the mouse over a name, or there is no
 `▶ Run` over the `func main` of the entry file, in a trusted folder, the server is an
-old one: build Axol again and restart it.
+old one: install the latest Axol, or build it again, and restart the server.
