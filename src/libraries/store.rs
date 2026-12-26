@@ -18,7 +18,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::libraries::origin::is_commit_folder;
-use crate::project::{AxolDependencySource, AxolPackage, MANIFEST, MODULE_FILE, load_project};
+use crate::project::{
+    AxolDependencySource, AxolPackage, AxolStorage, MANIFEST, MODULE_FILE, load_project,
+};
 
 /// The folder's name.
 pub const AXOL_DIR: &str = ".axol";
@@ -206,7 +208,7 @@ impl AxolStore {
 }
 
 /// A name no other process, or earlier run, uses.
-pub(super) fn unique_name() -> String {
+pub fn unique_name() -> String {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
 
     let nanos = match SystemTime::now().duration_since(UNIX_EPOCH) {
@@ -270,7 +272,7 @@ pub fn check_library(dir: &Path) -> Result<(), String> {
         )));
     }
 
-    match package.importable(&module) {
+    match package.importable(&module, &AxolStorage::Disk) {
         Ok(_) => Ok(()),
         Err(problem) => Err(shown(problem)),
     }

@@ -28,6 +28,9 @@ axol run: no axol.toml found in '/home/me' or any folder above it: create a proj
 A project can also be a library that others import: see
 [libraries.md](libraries.md).
 
+`axol build` makes one file from the whole project, `hello.axol`, that
+`axol run hello.axol` runs without the source code: see [build.md](build.md).
+
 ## Checking without running
 
 `axol check` looks for errors without running anything: no initializer, no

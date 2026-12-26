@@ -8,9 +8,11 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use super::dependency::{AxolDependency, AxolDependencySource};
+use crate::bundle::AxolBundle;
 use crate::libraries::{AxolLibraries, AxolOrigin};
 
 use super::project::{AxolProject, MANIFEST, MODULE_FILE, load_project};
+use super::storage::AxolStorage;
 
 /// The folder of a project's tests, next to its `axol.toml`.
 pub const TESTS_DIR: &str = "tests";
@@ -63,8 +65,8 @@ impl AxolPackage {
 
     /// The canonical path of a file this package may import: one of its own,
     /// once symbolic links are resolved, and not its entry file.
-    pub fn importable(&self, path: &Path) -> Result<PathBuf, String> {
-        let file = match crate::project::canonicalize(path) {
+    pub fn importable(&self, path: &Path, storage: &AxolStorage) -> Result<PathBuf, String> {
+        let file = match storage.canonicalize(path) {
             Ok(file) => file,
             Err(e) => return Err(format!("cannot open '{}': {e}", path.to_string_lossy())),
         };
@@ -73,7 +75,7 @@ impl AxolPackage {
             return Err("the entry file can't be imported".to_string());
         }
 
-        self.check_owner(&file).map(|()| file)
+        self.check_owner(&file, storage).map(|()| file)
     }
 
     /// Whether `file` (canonical) is in `tests/`: it can import the private
@@ -84,7 +86,7 @@ impl AxolPackage {
     }
 
     /// Whether `file` (canonical) is one of this package's own.
-    pub fn check_owner(&self, file: &Path) -> Result<(), String> {
+    pub fn check_owner(&self, file: &Path, storage: &AxolStorage) -> Result<(), String> {
         if !file.starts_with(&self.dir) {
             return Err(format!(
                 "'{}' is outside the project folder '{}'",
@@ -100,7 +102,7 @@ impl AxolPackage {
             .ancestors()
             .skip(1)
             .take_while(|dir| *dir != self.dir)
-            .find(|dir| dir.join(MANIFEST).is_file());
+            .find(|dir| storage.is_file(&dir.join(MANIFEST)));
 
         match inner {
             Some(inner) => Err(format!(
@@ -122,6 +124,8 @@ pub struct AxolPackages {
 
     /// The git libraries of the main project, which every package uses.
     installed: Option<AxolLibraries>,
+
+    storage: AxolStorage,
 }
 
 impl AxolPackages {
@@ -135,7 +139,20 @@ impl AxolPackages {
         Self {
             loaded: RefCell::default(),
             installed: Some(AxolLibraries::new(dir)),
+            storage: AxolStorage::Disk,
         }
+    }
+
+    /// The packages of a `.axol`, which has all of them.
+    pub fn bundled(bundle: Rc<AxolBundle>) -> Self {
+        Self {
+            storage: AxolStorage::Bundle(bundle),
+            ..Self::default()
+        }
+    }
+
+    pub fn storage(&self) -> &AxolStorage {
+        &self.storage
     }
 
     pub fn insert(&self, package: AxolPackage) -> Rc<AxolPackage> {
@@ -155,8 +172,19 @@ impl AxolPackages {
         name: &str,
         importer: &AxolPackage,
     ) -> Result<(Rc<AxolPackage>, PathBuf), String> {
-        let dependency = match importer.dependencies.iter().find(|d| d.name == name) {
-            Some(dependency) => dependency,
+        let found = match &self.storage {
+            AxolStorage::Disk => importer
+                .dependencies
+                .iter()
+                .find(|dependency| dependency.name == name)
+                .map(|dependency| self.find(dependency, importer)),
+
+            AxolStorage::Bundle(bundle) => bundle.library(name, importer).map(Ok),
+        };
+
+        let package = match found {
+            Some(Ok(package)) => package,
+            Some(Err(problem)) => return Err(problem),
 
             None => {
                 return Err(format!(
@@ -166,7 +194,30 @@ impl AxolPackages {
             }
         };
 
-        let package = match &dependency.source {
+        let module = package.root.join(MODULE_FILE);
+
+        if !self.storage.is_file(&module) {
+            return Err(format!(
+                "library '{name}' exports nothing: no {MODULE_FILE} in '{}'",
+                package.root.to_string_lossy()
+            ));
+        }
+
+        match package.importable(&module, &self.storage) {
+            Ok(module) => Ok((package, module)),
+            Err(problem) => Err(format!("library '{name}': {problem}")),
+        }
+    }
+
+    /// The package of a dependency of `importer`, on disk.
+    fn find(
+        &self,
+        dependency: &AxolDependency,
+        importer: &AxolPackage,
+    ) -> Result<Rc<AxolPackage>, String> {
+        let name = &dependency.name;
+
+        match &dependency.source {
             AxolDependencySource::Git { url, reference } => {
                 let found =
                     AxolOrigin::new(url, reference).and_then(|origin| match &self.installed {
@@ -186,30 +237,10 @@ impl AxolPackages {
                     Err(problem) => return Err(format!("library '{name}': {problem}")),
                 };
 
-                match self.open(name, &dir) {
-                    Ok(package) => package,
-                    Err(problem) => return Err(problem),
-                }
+                self.open(name, &dir)
             }
 
-            AxolDependencySource::Path(path) => match self.open(name, &importer.dir.join(path)) {
-                Ok(package) => package,
-                Err(problem) => return Err(problem),
-            },
-        };
-
-        let module = package.root.join(MODULE_FILE);
-
-        if !module.is_file() {
-            return Err(format!(
-                "library '{name}' exports nothing: no {MODULE_FILE} in '{}'",
-                package.root.to_string_lossy()
-            ));
-        }
-
-        match package.importable(&module) {
-            Ok(module) => Ok((package, module)),
-            Err(problem) => Err(format!("library '{name}': {problem}")),
+            AxolDependencySource::Path(path) => self.open(name, &importer.dir.join(path)),
         }
     }
 

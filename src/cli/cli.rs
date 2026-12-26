@@ -1,7 +1,8 @@
 use std::env;
 use std::path::{Path, PathBuf};
 
-use crate::check::check;
+use crate::bundle::{AXOL_EXTENSION, AxolBuild, build, check_buildable};
+use crate::check::{AxolCheck, check};
 use crate::debug::error::{format_message, format_warning, stderr_wants_color, stdout_wants_color};
 use crate::execute::*;
 use crate::libraries::{self, AxolAddRequest, AxolReport};
@@ -14,12 +15,15 @@ use crate::testing::{AxolTestFilter, run_tests};
 #[derive(Debug, PartialEq, Eq)]
 pub enum AxolCLI {
     /// `axol run [-- args...]` runs the project around the current folder;
-    /// `axol run <file.fire> [args...]` runs a single file.
+    /// `axol run <file.fire> [args...]` runs a single file, and
+    /// `axol run <file.axol> [args...]` a program made by `axol build`.
     Run {
         file: Option<String>,
         /// Passed to the program as `os:args()`.
         args: Vec<String>,
     },
+    /// `axol build` makes a `.axol` of the project around the current folder.
+    Build,
     /// `axol check` checks the project around the current folder, and
     /// `axol check <file.fire>` a single file, without running anything.
     Check {
@@ -67,6 +71,8 @@ impl AxolCLI {
 
         match args.next().as_deref() {
             Some("run") => parse_run(args),
+
+            Some("build") if args.len() == 0 => AxolCLI::Build,
 
             Some("check") => parse_check(args),
 
@@ -129,6 +135,21 @@ impl AxolCLI {
                 }
             }
 
+            Self::Build => match build_project() {
+                Ok(built) => {
+                    print_build(&built);
+                    0
+                }
+
+                Err(e) => {
+                    if !e.is_empty() {
+                        eprintln!("{e}");
+                    }
+
+                    1
+                }
+            },
+
             Self::Check { file } => {
                 let checked = find_target("check", file.as_deref())
                     .map_err(|e| format_message(&e))
@@ -143,18 +164,7 @@ impl AxolCLI {
                     }
                 };
 
-                let mut blocks: Vec<String> = found.errors.iter().cloned().collect();
-                blocks.extend(found.warnings.iter().cloned());
-
-                if found.warnings.len() > 1 {
-                    blocks.push(format!("{} warnings", found.warnings.len()));
-                }
-
-                if !blocks.is_empty() {
-                    eprintln!("{}", blocks.join("\n\n"));
-                }
-
-                if found.errors.is_some() {
+                if !print_check(&found) {
                     return 1;
                 }
 
@@ -292,6 +302,78 @@ impl AxolCLI {
     }
 }
 
+/// Shows what `check` found; whether there are no errors.
+fn print_check(found: &AxolCheck) -> bool {
+    let report = found.report();
+
+    if !report.is_empty() {
+        eprintln!("{report}");
+    }
+
+    found.errors.is_none()
+}
+
+/// Checks and builds the project around the current folder. The error is
+/// already formatted, and empty if it was already shown.
+fn build_project() -> Result<AxolBuild, String> {
+    let project = match current_project() {
+        Ok(project) => project,
+        Err(e) => return Err(format_message(&e)),
+    };
+
+    // Before its errors: a library has none.
+    if let Err(e) = check_buildable(&project) {
+        return Err(format_message(&e));
+    }
+
+    match check(&AxolTarget::Project(project.clone())) {
+        Ok(found) if print_check(&found) => build(&project),
+        Ok(_) => Err(String::new()),
+        Err(e) => Err(e),
+    }
+}
+
+fn print_build(built: &AxolBuild) {
+    let modules = match built.modules {
+        1 => "1 module".to_string(),
+        count => format!("{count} modules"),
+    };
+
+    println!(
+        "created {}: {modules}, {}",
+        built.name,
+        shown_size(built.size)
+    );
+
+    if built.files.is_empty() {
+        println!("no other files are in it");
+    } else {
+        println!("these files are in it too:");
+    }
+
+    for (path, size) in &built.files {
+        println!("    {path} ({})", shown_size(*size));
+    }
+
+    for warning in &built.warnings {
+        eprintln!("{}", format_warning(warning));
+    }
+}
+
+fn shown_size(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+
+    let size = bytes as f64;
+
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if size < KB * KB {
+        format!("{:.1} KB", size / KB)
+    } else {
+        format!("{:.1} MB", size / (KB * KB))
+    }
+}
+
 fn only_message(message: String) -> AxolReport {
     AxolReport {
         message,
@@ -326,10 +408,19 @@ fn run_command(command: impl FnOnce(&Path) -> Result<AxolReport, String>) -> i32
 }
 
 /// What `axol run` and `axol check` (`command`) work on: the given `.fire`
-/// file, or the project found from the current folder upwards.
+/// file, or the project found from the current folder upwards. A `.axol` only
+/// runs: `check` says why.
 fn find_target(command: &str, file: Option<&str>) -> Result<AxolTarget, String> {
     match file {
         Some(file) if file.ends_with(".fire") => Ok(AxolTarget::File(PathBuf::from(file))),
+
+        Some(file)
+            if Path::new(file)
+                .extension()
+                .is_some_and(|e| e == AXOL_EXTENSION) =>
+        {
+            Ok(AxolTarget::Bundle(PathBuf::from(file)))
+        }
 
         Some(file) => Err(format!(
             "'{file}' is not a .fire file: to {command} a project, use 'axol {command}' inside it"
@@ -510,6 +601,11 @@ COMMANDS:
     run <file.fire> [args...]     Run a single file (calls main; std imports
                                   only). Arguments after the file go to the
                                   program, even when they look like flags.
+    run <file.axol> [args...]     Run a program made by 'axol build'
+    build                         Make <name>.axol, next to axol.toml: one
+                                  file with the compiled project, its
+                                  libraries and the other files of both. Who
+                                  runs it needs Axol, but not the source code
     check                         Check every file of the project without
                                   running anything: syntax, unknown names,
                                   assignments to constants and imports. It
@@ -589,6 +685,24 @@ mod tests {
         );
         assert_eq!(parse(&["check", "a.fire", "b.fire"]), AxolCLI::Help);
         assert_eq!(parse(&["check", "--all"]), AxolCLI::Help);
+    }
+
+    #[test]
+    fn parses_build() {
+        assert_eq!(parse(&["build"]), AxolCLI::Build);
+        assert_eq!(parse(&["build", "x"]), AxolCLI::Help);
+    }
+
+    #[test]
+    fn sizes() {
+        for (bytes, expected) in [
+            (0, "0 B"),
+            (1023, "1023 B"),
+            (1536, "1.5 KB"),
+            (3 << 20, "3.0 MB"),
+        ] {
+            assert_eq!(shown_size(bytes), expected);
+        }
     }
 
     #[test]

@@ -1,0 +1,6 @@
+import("/words") as _words;
+
+var count = 0;
+
+func bump() { count++; return count; }
+func greet(name) { return _words:hello .. ", " .. name; }

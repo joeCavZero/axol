@@ -38,6 +38,11 @@ thread_local! {
     static FILES: AxolHandles<OpenFile> = AxolHandles::new("file");
 }
 
+/// Closes the files a program left open, once it ended.
+pub fn close_files() {
+    FILES.with(AxolHandles::close_all);
+}
+
 #[derive(Clone, Copy)]
 struct Types {
     file: FireHeapPtr,

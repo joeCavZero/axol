@@ -38,6 +38,15 @@ the project too.
   `..` are errors.
 - `"."` is the folder itself.
 
+## In a `.axol`
+
+In a program made by [`axol build`](../build.md), the first call extracts the files of
+the package to a temporary folder, and the paths start there. The folder is deleted
+when the program ends, with everything the program wrote in it. The code and `tests/`
+are not there.
+
+## Without a project
+
 In a file run without a project (`axol run file.fire`) the import works, but
 there is no package:
 

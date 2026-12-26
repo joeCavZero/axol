@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use fire::prelude::*;
 
-use crate::project::AxolPackage;
+use crate::project::{AxolPackage, AxolStorage};
 use crate::standard::utils::*;
 
 /// The name that `import` resolves it with.
@@ -23,11 +23,11 @@ pub fn setup(fire: &mut FireEnv) -> Result<FireUnit, FireError> {
     Ok(unit_for(fire, None))
 }
 
-/// The module of the files of `package`.
-pub fn unit_for(fire: &mut FireEnv, package: Option<Rc<AxolPackage>>) -> FireUnit {
+/// The module of the files of a package, and where they are.
+pub fn unit_for(fire: &mut FireEnv, files: Option<(Rc<AxolPackage>, AxolStorage)>) -> FireUnit {
     let mut module = FireUnit::library();
 
-    let function = FireFunction::new_native(move |ctx| path(ctx, package.as_deref()));
+    let function = FireFunction::new_native(move |ctx| path(ctx, files.as_ref()));
 
     // Not with `register_functions`, which pins what it registers: each import
     // makes a module, whose functions must be collected with it.
@@ -39,10 +39,11 @@ pub fn unit_for(fire: &mut FireEnv, package: Option<Rc<AxolPackage>>) -> FireUni
 }
 
 /// `package:path(path)`: the absolute path of `path`, which starts at the
-/// folder of the `axol.toml`. It does not look at the disk.
+/// folder of the `axol.toml`. It does not look at the disk, but in a `.axol`
+/// the first call extracts the files of the package.
 fn path(
     ctx: &mut FireNativeFunctionCallContext,
-    package: Option<&AxolPackage>,
+    files: Option<&(Rc<AxolPackage>, AxolStorage)>,
 ) -> Result<FireBindedCell, FireError> {
     let name = "package:path";
 
@@ -56,45 +57,34 @@ fn path(
         Err(e) => return Err(e),
     };
 
-    let package = match package {
-        Some(package) => package,
+    let (package, storage) = match files {
+        Some(files) => files,
         None => return Err(fail(format!("{name}() {NEEDS_PROJECT}"))),
     };
 
-    match path_in(&package.dir, &path) {
+    // Before anything is extracted.
+    let full = parts_of(&path).and_then(|parts| match storage.folder(package) {
+        Ok(dir) => join(&dir, &parts),
+        Err(problem) => Err(problem),
+    });
+
+    match full {
         Ok(path) => Ok(string_cell(ctx, path)),
         Err(problem) => Err(fail(format!("{name}() {problem}"))),
     }
 }
 
-/// `path`, written with `/`, inside `dir`, with the separator of the system.
-fn path_in(dir: &Path, path: &str) -> Result<String, String> {
+/// The parts of a path, written with `/`, that stays inside its folder.
+fn parts_of(path: &str) -> Result<Vec<String>, String> {
     if path.is_empty() {
         return Err("got an empty path".to_string());
     }
 
-    let mut full = match dir.to_str() {
-        Some(dir) => dir.to_string(),
-
-        None => {
-            return Err(format!(
-                "the folder of the package is not valid UTF-8: {}",
-                dir.to_string_lossy()
-            ));
-        }
-    };
+    let mut parts = Vec::new();
 
     for part in Path::new(path).components() {
         match part {
-            Component::Normal(part) => {
-                if !full.ends_with(MAIN_SEPARATOR) {
-                    full.push(MAIN_SEPARATOR);
-                }
-
-                // As text: on Windows, `PathBuf::push` would leave the folder
-                // for a part such as `C:`.
-                full.push_str(&part.to_string_lossy());
-            }
+            Component::Normal(part) => parts.push(part.to_string_lossy().into_owned()),
 
             Component::CurDir => {}
 
@@ -111,12 +101,42 @@ fn path_in(dir: &Path, path: &str) -> Result<String, String> {
         }
     }
 
+    Ok(parts)
+}
+
+/// `parts` inside `dir`, with the separator of the system.
+fn join(dir: &Path, parts: &[String]) -> Result<String, String> {
+    let mut full = match dir.to_str() {
+        Some(dir) => dir.to_string(),
+
+        None => {
+            return Err(format!(
+                "the folder of the package is not valid UTF-8: {}",
+                dir.to_string_lossy()
+            ));
+        }
+    };
+
+    for part in parts {
+        if !full.ends_with(MAIN_SEPARATOR) {
+            full.push(MAIN_SEPARATOR);
+        }
+
+        // As text: on Windows, `PathBuf::push` would leave the folder for a
+        // part such as `C:`.
+        full.push_str(part);
+    }
+
     Ok(full)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn path_in(dir: &Path, path: &str) -> Result<String, String> {
+        parts_of(path).and_then(|parts| join(dir, &parts))
+    }
 
     #[test]
     fn paths_start_at_the_folder() {

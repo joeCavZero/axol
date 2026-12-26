@@ -32,6 +32,7 @@ projects, libraries, tests and editor support.
 - Libraries from git, with their exact commits kept in `axol.lock`.
 - `axol check` finds errors without running the program.
 - `axol test` runs the tests of a project.
+- `axol build` puts a whole program in one file, without its source code.
 - A language server for editors.
 - Green threads, and channels to pass values between them.
 - Operators and special methods on your own types.
@@ -169,6 +170,8 @@ axol run examples/tour.fire
 | `axol run` | runs the project of the current folder |
 | `axol run -- [args...]` | runs the project with arguments |
 | `axol run <file.fire> [args...]` | runs a single file, which can only import the standard library |
+| `axol run <file.axol> [args...]` | runs a program made by `axol build` |
+| `axol build` | makes `<name>.axol`, one file with the compiled project, its libraries and their files: see [docs/build.md](docs/build.md) |
 | `axol check` | checks every file of the project without running anything |
 | `axol check <file.fire>` | checks a single file |
 | `axol test` | runs the tests of the project |
@@ -250,6 +253,7 @@ and Helix.
 
 | File | What it explains |
 |------|------------------|
+| [build.md](docs/build.md) | `axol build`: a program in one file, what goes in it and what others can read |
 | [comments.md](docs/comments.md) | documentation comments, `///` and `//!`, which editors show |
 | [constructors.md](docs/constructors.md) | `__new`, which runs when a type is called, and the other special methods |
 | [editor.md](docs/editor.md) | setting up an editor, and what the language server can and cannot see |
@@ -288,14 +292,6 @@ The extension with the colors comes from the `stable` branch of Fire.
 
 `Release` can also be started by hand, in the Actions tab: it builds everything and
 publishes nothing.
-
-## Status
-
-Version 0.1.1, in development. The language and the standard library may still
-change.
-
-Known limitation: a program in which every thread is in `threads:sleep` uses a
-whole processor core while it waits.
 
 ## License
 

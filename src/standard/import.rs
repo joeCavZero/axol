@@ -29,11 +29,13 @@
 //!
 //! Each file is loaded once (cached while it is unchanged on disk); a cyclic
 //! import gets the module as it is while its init still runs.
+//!
+//! In a `.axol` the rules are the same, but the files are looked for there:
+//! see `AxolStorage`.
 
 use std::{
     cell::RefCell,
     collections::HashMap,
-    fs,
     path::{Path, PathBuf},
     rc::Rc,
     time::SystemTime,
@@ -42,7 +44,7 @@ use std::{
 use fire::prelude::*;
 
 use crate::debug::error::FireErrorSources;
-use crate::project::{AxolPackage, AxolPackages, MODULE_FILE};
+use crate::project::{AxolPackage, AxolPackages, AxolStorage, MODULE_FILE};
 use crate::standard::package;
 use crate::standard::standard::*;
 use crate::standard::thread::run_module_init;
@@ -138,7 +140,12 @@ fn import(
     match find_import(&path, importer, imports) {
         // Each package has its own, instead of the one of the registry.
         Ok(AxolImportTarget::Std(name)) if name == package::NAME && importer.package.is_some() => {
-            let unit = package::unit_for(ctx.env_mut(), importer.package.clone());
+            let files = importer
+                .package
+                .clone()
+                .map(|package| (package, imports.packages.storage().clone()));
+
+            let unit = package::unit_for(ctx.env_mut(), files);
             let module_ptr = unit.create_module_heap(ctx.env_mut());
 
             Ok(FireBinded::Immutable(FireCell::Reference(module_ptr)))
@@ -191,11 +198,47 @@ pub fn load_file(
     importer: AxolImporter,
     source: &str,
 ) -> Result<FireUnit, FireError> {
+    compile_file(fire, imports, importer, source).map(|(unit, _)| unit)
+}
+
+/// `load_file`, with the prelude it used.
+pub fn compile_file(
+    fire: &mut FireEnv,
+    imports: &Rc<AxolImports>,
+    importer: AxolImporter,
+    source: &str,
+) -> Result<(FireUnit, FireUnit), FireError> {
     let source_id = imports.error_sources.get_or_insert_path(&importer.file);
 
-    match prelude_for(fire, imports, importer) {
-        Ok(prelude) => fire.load_program_from_source_using(source, &prelude, source_id),
+    let prelude = match prelude_for(fire, imports, importer) {
+        Ok(prelude) => prelude,
+        Err(e) => return Err(e),
+    };
+
+    match fire.load_program_from_source_using(source, &prelude, source_id) {
+        Ok(unit) => Ok((unit, prelude)),
         Err(e) => Err(e),
+    }
+}
+
+/// Loads the module `importer` from wherever the program is, without running
+/// its init.
+fn load_module(
+    fire: &mut FireEnv,
+    imports: &Rc<AxolImports>,
+    importer: AxolImporter,
+) -> Result<FireUnit, FireError> {
+    if let AxolStorage::Bundle(bundle) = imports.packages.storage() {
+        return bundle.load(fire, imports, importer);
+    }
+
+    match std::fs::read_to_string(&importer.file) {
+        Ok(source) => load_file(fire, imports, importer, &source),
+
+        Err(e) => Err(fail(format!(
+            "failed to read module '{}': {e}",
+            importer.file.to_string_lossy()
+        ))),
     }
 }
 
@@ -261,7 +304,7 @@ pub fn resolve_import(
         };
     }
 
-    match resolve_file(rest, &importer.file, package) {
+    match resolve_file(rest, &importer.file, package, packages.storage()) {
         Ok(file) => Ok(AxolImportTarget::Local {
             file,
             package: package.clone(),
@@ -272,7 +315,12 @@ pub fn resolve_import(
 
 /// The canonical file that `/{rest}` names in `package`, for the file
 /// `importer` of that package.
-fn resolve_file(rest: &str, importer: &Path, package: &AxolPackage) -> Result<PathBuf, String> {
+fn resolve_file(
+    rest: &str,
+    importer: &Path,
+    package: &AxolPackage,
+    storage: &AxolStorage,
+) -> Result<PathBuf, String> {
     let root = &package.root;
 
     let parts: Vec<&str> = if rest.is_empty() {
@@ -293,8 +341,8 @@ fn resolve_file(rest: &str, importer: &Path, package: &AxolPackage) -> Result<Pa
     let Some((last, parents)) = parts.split_last() else {
         let module = root.join(MODULE_FILE);
 
-        return if module.is_file() {
-            package.importable(&module)
+        return if storage.is_file(&module) {
+            package.importable(&module, storage)
         } else {
             Err(format!(
                 "the project exports nothing: no {MODULE_FILE} in '{}'",
@@ -312,7 +360,7 @@ fn resolve_file(rest: &str, importer: &Path, package: &AxolPackage) -> Result<Pa
     let as_file = dir.join(format!("{last}.fire"));
     let as_folder = dir.join(last).join(MODULE_FILE);
 
-    let target = match (as_file.is_file(), as_folder.is_file()) {
+    let target = match (storage.is_file(&as_file), storage.is_file(&as_folder)) {
         (true, true) => {
             return Err(format!(
                 "ambiguous: both {last}.fire and {last}/{MODULE_FILE} exist in '{}'",
@@ -321,7 +369,7 @@ fn resolve_file(rest: &str, importer: &Path, package: &AxolPackage) -> Result<Pa
         }
 
         (true, false) => {
-            let file = match package.importable(&as_file) {
+            let file = match package.importable(&as_file, storage) {
                 Ok(file) => file,
                 Err(problem) => return Err(problem),
             };
@@ -351,7 +399,7 @@ fn resolve_file(rest: &str, importer: &Path, package: &AxolPackage) -> Result<Pa
         }
     };
 
-    package.importable(&target)
+    package.importable(&target, storage)
 }
 
 /// The module value of a loaded unit: its globals, without the names that
@@ -383,16 +431,9 @@ pub fn exported_module(env: &mut FireEnv, unit: &FireUnit) -> FireHeapPtr {
     env.create_heap_value(FireValue::Box(FireBox::Module(module)))
 }
 
-fn modified_time(path: &Path) -> Option<SystemTime> {
-    match fs::metadata(path) {
-        Ok(metadata) => metadata.modified().ok(),
-        Err(_) => None,
-    }
-}
-
 /// Records a file whose init is about to run (`loaded: false`) or has run.
-fn cache_unit(cache: &AxolImportCache, path: &Path, unit: &FireUnit, loaded: bool) {
-    let modified = modified_time(path);
+fn cache_unit(imports: &AxolImports, path: &Path, unit: &FireUnit, loaded: bool) {
+    let modified = imports.packages.storage().modified(path);
     let unit = unit.clone();
 
     let entry = if loaded {
@@ -401,7 +442,7 @@ fn cache_unit(cache: &AxolImportCache, path: &Path, unit: &FireUnit, loaded: boo
         AxolImportCacheEntry::Loading { unit, modified }
     };
 
-    cache.borrow_mut().insert(path.to_path_buf(), entry);
+    imports.cache.borrow_mut().insert(path.to_path_buf(), entry);
 }
 
 /// Loads a local module (`path` is canonical) of `package`, runs its init once and
@@ -413,7 +454,7 @@ fn import_local_module(
     package: Rc<AxolPackage>,
     imports: &Rc<AxolImports>,
 ) -> Result<FireBindedCell, FireError> {
-    let modified = modified_time(path);
+    let modified = imports.packages.storage().modified(path);
 
     let cached_unit = match imports.cache.borrow().get(path) {
         Some(AxolImportCacheEntry::Loaded {
@@ -432,23 +473,12 @@ fn import_local_module(
         return Ok(FireBinded::Immutable(FireCell::Reference(module_ptr)));
     }
 
-    let source = match fs::read_to_string(path) {
-        Ok(source) => source,
-
-        Err(e) => {
-            return Err(fail(format!(
-                "failed to read module '{}': {e}",
-                path.to_string_lossy()
-            )));
-        }
-    };
-
     let importer = AxolImporter {
         file: path.to_path_buf(),
         package: Some(package),
     };
 
-    let imported_unit = match load_file(ctx.env_mut(), imports, importer, &source) {
+    let imported_unit = match load_module(ctx.env_mut(), imports, importer) {
         Ok(unit) => unit,
         Err(e) => return Err(e),
     };
@@ -458,7 +488,7 @@ fn import_local_module(
         Err(e) => return Err(e),
     };
 
-    cache_unit(&imports.cache, path, &imported_unit, false);
+    cache_unit(imports, path, &imported_unit, false);
 
     let init_result = run_module_init(ctx.env_mut(), init, &imported_unit);
 
@@ -472,7 +502,7 @@ fn import_local_module(
         }
     }
 
-    cache_unit(&imports.cache, path, &imported_unit, true);
+    cache_unit(imports, path, &imported_unit, true);
 
     let module_ptr = exported_module(ctx.env_mut(), &imported_unit);
 
@@ -481,6 +511,8 @@ fn import_local_module(
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     fn project(name: &str, files: &[&str]) -> (PathBuf, Rc<AxolPackage>) {

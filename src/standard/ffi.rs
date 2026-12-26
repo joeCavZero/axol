@@ -786,6 +786,12 @@ pub fn setup(fire: &mut FireEnv) -> Result<FireUnit, FireError> {
     Ok(module)
 }
 
+/// Unloads the libraries a program left open. They are not in its `FireEnv`:
+/// dropping it does not close them.
+pub fn close_libraries() {
+    LIBRARIES.with(AxolHandles::close_all);
+}
+
 /// `ffi:open(path)`: a `ffi:Library`.
 fn open(
     ctx: &mut FireNativeFunctionCallContext,

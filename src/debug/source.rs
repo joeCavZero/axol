@@ -4,18 +4,19 @@
 //! function a frame of a stack trace is in.
 
 /// A line and a column, both counted from 1.
-type Location = (usize, usize);
+pub type Location = (usize, usize);
 
 /// The body of a function: from its `{` to its `}`.
-struct FunctionSpan {
-    name: String,
-    start: Location,
-    end: Location,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FireFunctionSpan {
+    pub name: String,
+    pub start: Location,
+    pub end: Location,
 }
 
 pub struct FireSourceFile {
     lines: Vec<String>,
-    functions: Vec<FunctionSpan>,
+    functions: Vec<FireFunctionSpan>,
 }
 
 impl FireSourceFile {
@@ -24,6 +25,18 @@ impl FireSourceFile {
             lines: text.lines().map(String::from).collect(),
             functions: function_spans(&scan(text)),
         }
+    }
+
+    /// A file whose text is not known, only its functions.
+    pub fn without_text(functions: Vec<FireFunctionSpan>) -> Self {
+        Self {
+            lines: Vec::new(),
+            functions,
+        }
+    }
+
+    pub fn into_functions(self) -> Vec<FireFunctionSpan> {
+        self.functions
     }
 
     /// The line `number` (counted from 1), without its line break.
@@ -156,7 +169,7 @@ enum Open {
 }
 
 /// Finds the bodies of `func` and `oper` declarations and literals.
-fn function_spans(tokens: &[(Token, Location)]) -> Vec<FunctionSpan> {
+fn function_spans(tokens: &[(Token, Location)]) -> Vec<FireFunctionSpan> {
     let mut spans = Vec::new();
     let mut open: Vec<(Open, Location)> = Vec::new();
     let mut pending: Option<Open> = None;
@@ -228,7 +241,7 @@ fn function_spans(tokens: &[(Token, Location)]) -> Vec<FunctionSpan> {
                         _ => name,
                     };
 
-                    spans.push(FunctionSpan {
+                    spans.push(FireFunctionSpan {
                         name,
                         start,
                         end: *location,

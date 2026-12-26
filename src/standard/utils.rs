@@ -1079,6 +1079,11 @@ impl<T> AxolHandles<T> {
         }
     }
 
+    /// Closes everything, once no program will use it.
+    pub fn close_all(&self) {
+        drop(self.entries.take());
+    }
+
     pub fn is_open(&self, id: u64) -> bool {
         matches!(self.entries.borrow().get(&id), Some(Some(_)))
     }

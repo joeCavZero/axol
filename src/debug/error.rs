@@ -20,6 +20,8 @@
 //! runtime errors are unwrapped down to their cause. Paths are relative to
 //! the project root, or to the current folder for a single file. The stack
 //! trace is shown only when there is more than one call.
+//!
+//! A `.axol` has no source code: the line is not shown, only where it is.
 
 use std::{
     cell::RefCell,
@@ -32,7 +34,7 @@ use std::{
 use colored::Colorize;
 use fire::prelude::*;
 
-use crate::debug::source::FireSourceFile;
+use crate::debug::source::{FireFunctionSpan, FireSourceFile};
 
 /// The files behind Fire's source ids, and the folder their paths are shown
 /// relative to.
@@ -41,11 +43,29 @@ pub struct FireErrorSources {
     paths: Rc<RefCell<HashMap<usize, PathBuf>>>,
     files: Rc<RefCell<HashMap<usize, Option<Rc<FireSourceFile>>>>>,
     base: Rc<RefCell<Option<PathBuf>>>,
+
+    /// The files are in a `.axol`: their paths must not be read from disk.
+    bundled: bool,
 }
 
 impl FireErrorSources {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The sources of a `.axol`, which has no text to show.
+    pub fn bundled() -> Self {
+        Self {
+            bundled: true,
+            ..Self::default()
+        }
+    }
+
+    /// The functions of a source whose text is not known.
+    pub fn insert_functions(&self, id: usize, functions: Vec<FireFunctionSpan>) {
+        let file = FireSourceFile::without_text(functions);
+
+        self.files.borrow_mut().insert(id, Some(Rc::new(file)));
     }
 
     /// Shows paths relative to `base` (the project root, or the current
@@ -100,6 +120,10 @@ impl FireErrorSources {
     fn file(&self, id: usize) -> Option<Rc<FireSourceFile>> {
         if let Some(file) = self.files.borrow().get(&id) {
             return file.clone();
+        }
+
+        if self.bundled {
+            return None;
         }
 
         let file = match self.paths.borrow().get(&id) {

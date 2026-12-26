@@ -1,0 +1,3 @@
+import("/shapes/square") as _square;
+
+_square:area as square_area;

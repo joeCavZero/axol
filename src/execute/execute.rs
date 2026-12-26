@@ -6,10 +6,11 @@ use std::rc::Rc;
 
 use fire::prelude::*;
 
+use crate::bundle::AxolBundle;
 use crate::debug::error::{FireErrorSources, format_fire_error_with_env, format_message};
 use crate::project::{AxolPackage, AxolPackages, AxolProject, MODULE_FILE};
 use crate::standard::import::{AxolImporter, AxolImports, load_file};
-use crate::standard::standard;
+use crate::standard::{ffi, fs as standard_fs, standard};
 
 /// What `axol run` runs. Either way the entry file only holds declarations:
 /// its init runs first and then its global `main` function.
@@ -21,12 +22,15 @@ pub enum AxolTarget {
 
     /// A single `.fire` file, which can only import the std.
     File(PathBuf),
+
+    /// A `.axol` file, made by `axol build`.
+    Bundle(PathBuf),
 }
 
 /// What a run passes on to the program.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AxolRunOptions {
-    /// The program's arguments (`axol run a.fire x y` or `axol run -- x y`
+    /// The program's arguments (`axol run a.fire x y`, `axol run a.axol x y` or `axol run -- x y`
     /// give `x`, `y`), read with `os:args()`.
     pub args: Vec<String>,
 
@@ -46,7 +50,7 @@ pub struct AxolEnvironment {
 /// Prepares `fire` to load the files of a project (`package`) or a single
 /// file. An error comes back already formatted.
 pub fn prepare(
-    mut fire: FireEnv,
+    fire: FireEnv,
     package: Option<AxolPackage>,
     options: &AxolRunOptions,
 ) -> Result<AxolEnvironment, String> {
@@ -60,12 +64,31 @@ pub fn prepare(
         },
     };
 
-    let mut base_unit = FireUnit::library();
     let error_sources = FireErrorSources::new();
 
     if let Some(base) = &base {
         error_sources.set_base(base);
     }
+
+    let packages = match &package {
+        Some(package) => AxolPackages::new(package),
+        None => AxolPackages::default(),
+    };
+
+    let package = package.map(|package| packages.insert(package));
+
+    prepare_with(fire, package, packages, error_sources, options)
+}
+
+/// `prepare`, when it is known where the files are.
+fn prepare_with(
+    mut fire: FireEnv,
+    package: Option<Rc<AxolPackage>>,
+    packages: AxolPackages,
+    error_sources: FireErrorSources,
+    options: &AxolRunOptions,
+) -> Result<AxolEnvironment, String> {
+    let mut base_unit = FireUnit::library();
 
     let std_registry = match standard::setup(&mut fire, &mut base_unit, options) {
         Ok(std_registry) => std_registry,
@@ -74,13 +97,6 @@ pub fn prepare(
             return Err(format_fire_error_with_env(e, &error_sources, &fire));
         }
     };
-
-    let packages = match &package {
-        Some(package) => AxolPackages::new(package),
-        None => AxolPackages::default(),
-    };
-
-    let package = package.map(|package| packages.insert(package));
 
     let imports = Rc::new(AxolImports {
         base: base_unit,
@@ -120,6 +136,8 @@ pub fn execute_with_env(
             Ok(entry_path) => (entry_path, None),
             Err(e) => return Err(format_message(&e)),
         },
+
+        AxolTarget::Bundle(file) => return execute_bundle(fire, file, options),
     };
 
     let AxolEnvironment {
@@ -150,15 +168,72 @@ pub fn execute_with_env(
         package,
     };
 
-    let unit = match load_and_init(&mut fire, &imports, entry, &source) {
+    let loaded = load_file(&mut fire, &imports, entry, &source);
+
+    run_program(&mut fire, error_sources, entry_id, loaded)
+}
+
+/// Runs a `.axol` file.
+fn execute_bundle(fire: FireEnv, file: &Path, options: &AxolRunOptions) -> Result<(), String> {
+    let bundle = match AxolBundle::open(file) {
+        Ok(bundle) => bundle,
+        Err(e) => return Err(format_message(&e)),
+    };
+
+    let result = run_bundle(fire, &bundle, options);
+
+    // The program is gone, but not what it left open: on Windows, a file in
+    // use can't be deleted.
+    ffi::close_libraries();
+    standard_fs::close_files();
+    bundle.remove_extracted();
+
+    result
+}
+
+fn run_bundle(
+    fire: FireEnv,
+    bundle: &Rc<AxolBundle>,
+    options: &AxolRunOptions,
+) -> Result<(), String> {
+    let entry = bundle.entry();
+    let package = bundle.package(0);
+
+    let error_sources = FireErrorSources::bundled();
+    error_sources.set_base(&package.dir);
+
+    let packages = AxolPackages::bundled(bundle.clone());
+
+    let AxolEnvironment {
+        mut fire, imports, ..
+    } = match prepare_with(fire, Some(package), packages, error_sources, options) {
+        Ok(environment) => environment,
+        Err(e) => return Err(e),
+    };
+
+    let error_sources = &imports.error_sources;
+    let entry_id = error_sources.get_or_insert_path(&entry.file);
+    let loaded = bundle.load(&mut fire, &imports, entry);
+
+    run_program(&mut fire, error_sources, entry_id, loaded)
+}
+
+/// Runs the init of the entry file, `entry_id`, and then its `main`.
+fn run_program(
+    fire: &mut FireEnv,
+    error_sources: &FireErrorSources,
+    entry_id: usize,
+    loaded: Result<FireUnit, FireError>,
+) -> Result<(), String> {
+    let unit = match loaded.and_then(|unit| init(fire, unit)) {
         Ok(unit) => unit,
 
         Err(e) => {
-            return Err(format_fire_error_with_env(e, error_sources, &fire));
+            return Err(format_fire_error_with_env(e, error_sources, fire));
         }
     };
 
-    if !declares_main(&fire, &unit) {
+    if !declares_main(fire, &unit) {
         return Err(format_message(&format!(
             "'{}' must declare func main",
             error_sources.display_path(entry_id)
@@ -168,7 +243,7 @@ pub fn execute_with_env(
     match fire.run_global_function("main", &unit, Vec::new()) {
         Ok(_) => Ok(()),
 
-        Err(e) => Err(format_fire_error_with_env(e, error_sources, &fire)),
+        Err(e) => Err(format_fire_error_with_env(e, error_sources, fire)),
     }
 }
 
@@ -180,11 +255,14 @@ pub fn load_and_init(
     importer: AxolImporter,
     source: &str,
 ) -> Result<FireUnit, FireError> {
-    let unit = match load_file(fire, imports, importer, source) {
-        Ok(unit) => unit,
-        Err(e) => return Err(e),
-    };
+    match load_file(fire, imports, importer, source) {
+        Ok(unit) => init(fire, unit),
+        Err(e) => Err(e),
+    }
+}
 
+/// Runs the init of `unit`.
+fn init(fire: &mut FireEnv, unit: FireUnit) -> Result<FireUnit, FireError> {
     let init = match unit.require_init() {
         Ok(init) => init,
         Err(e) => return Err(e),
@@ -204,8 +282,8 @@ pub fn declares_main(fire: &FireEnv, unit: &FireUnit) -> bool {
 }
 
 /// The entry file of a project, in its canonical folder, and the project as
-/// a package.
-fn project_entry(project: &AxolProject) -> Result<(PathBuf, AxolPackage), String> {
+/// a package. A library has none, and fails.
+pub fn project_entry(project: &AxolProject) -> Result<(PathBuf, AxolPackage), String> {
     let file = project.entry_file();
     let shown = file.to_string_lossy();
 

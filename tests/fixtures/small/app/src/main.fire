@@ -1,0 +1,128 @@
+// A bit of everything that Fire compiles, for tests/bundle.rs. It fails, with
+// throw, if something is wrong.
+import("fs") as fs;
+import("io") as io;
+import("package") as package;
+import("threads") as threads;
+import("@lib") as lib;
+import("/shapes") as shapes;
+
+var total = 0;
+const limit = 3;
+
+oper plus(a, b) { return a + b; }
+oper over(a, b) { return a / b; }
+
+mod counter {
+    var count = 0;
+    const step = 2;
+    func next() { counter:count += counter:step; return counter:count; }
+    type Box { var value; }
+    mod inner { const name = "inner"; }
+}
+
+type Named {
+    const kind = "named";
+    func label(self) { return self.kind .. ":" .. self.name; }
+}
+
+type Point : Named {
+    var __type = Point;
+    var x: int = 0;
+    var y: int = 0;
+    var name = "p";
+
+    func __new(x, y) { return Point:{x = x, y = y}; }
+    func __add(self, other) { return Point(self.x + other.x, self.y + other.y); }
+    func __equal(self, other) { return other impls Point && self.x == other.x && self.y == other.y; }
+    func __string(self) { return "(" .. (self.x as string) .. ", " .. (self.y as string) .. ")"; }
+}
+
+func check(name, ok) {
+    if !ok { throw("wrong: " .. name); }
+    total += 1;
+}
+
+func sum(first, rest...) {
+    var result = first;
+    for each n in rest { result += n; }
+    return result;
+}
+
+func fails() { throw("on purpose"); }
+
+func types() {
+    const all = [
+        nil, 1, 2u, 1.5, 2.5f64, 3b, true, "text", [1], {"a" = 1}, main, plus, counter, Point,
+    ];
+    const found = [
+        all[0] is type nil, all[1] is int, all[2] is uint, all[3] is f32, all[4] is f64, all[5] is byte,
+        all[6] is bool, all[7] is string, all[8] is vec, all[9] is map, all[10] is func,
+        all[11] is oper, all[12] is mod, all[13] is type type, threads:spawn(sum, 1) is thread,
+    ];
+
+    for each i, ok in found { check("type " .. (i as string), ok); }
+}
+
+func numbers() {
+    check("int", -9223372036854775807 < 0 && 7 % 4 == 3 && 2 ** 10 == 1024 && 7 / 2 == 3);
+    check("uint", 18446744073709551615u > 1u);
+    check("floats", 0.1f64 + 0.2f64 != 0.3f64 && 1.5 * 2.0 == 3.0 && 1.5 - 0.5 >= 1.0);
+    check("byte", 255b as int == 255 && 65b <= 66b);
+    check("bools", !false && (false || true) && -limit == -3);
+}
+
+func loops() {
+    var seen = "";
+
+    for each key, value in {"a" = 1, "b" = 2} { seen = seen .. key .. (value as string); }
+
+    var i = 0;
+    while true {
+        i++;
+        if i == 2 { continue; }
+        if i > 4 { break; }
+        seen = seen .. (i as string);
+    }
+
+    check("loops", seen == "a1b2134");
+}
+
+func main() {
+    types();
+    numbers();
+    loops();
+
+    check("operations", (1 plus 2) == 3 && (try 1 over 0 else -1) == -1);
+    check("variadic", sum(1) == 1 && sum(1, 2, 3) == 6 && sum([1, 2, 3]...) == 6);
+    check("try", (try fails() else "caught") == "caught" && (try sum([1, 2]...)) == 3);
+
+    const adder = func(a, rest...) { return func(b) { return b + 1; }; };
+    check("anonymous", adder(1)(2) == 3 && [1, 2].maps(func(n) { return n * 2; })[1] == 4);
+
+    counter:next();
+    check("module", counter:next() == 4 && counter:inner:name == "inner");
+    counter:count = 9;
+    check("module member", counter:count == 9 && (counter:Box:{value = 1}).value == 1);
+
+    const p = Point(1, 2) + Point(3, 4);
+    check("special methods", p == Point(4, 6) && p impls Named && p.label() == "named:p");
+
+    var grid = [[1, 2], [3, 4]];
+    grid[1][0] += 5;
+    p.x = grid[1][0];
+    p.x++;
+    check("assignments", grid[1][0] == 8 && p.x == 9);
+
+    const work = threads:spawn(func(n) { threads:yield(); return n * 2; }, 21);
+    check("threads", work.join() == 42);
+
+    const name = "shapes";
+    check("imports", import("/" .. name):square_area(3) == 9 && shapes:square_area(2) == 4);
+
+    lib:bump();
+    check("library", lib:bump() == 2 && lib:count == 2);
+    check("files", fs:read(package:path("assets/hello.txt")) == "hello from a file\n");
+
+    io:println(lib:greet("Fire"), p, total);
+}

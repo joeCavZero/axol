@@ -10,7 +10,7 @@
 //! counts and imports with a computed path.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -44,6 +44,20 @@ pub struct AxolCheck {
     pub warnings: Vec<String>,
 }
 
+impl AxolCheck {
+    /// The errors and then the warnings; empty if there is nothing to show.
+    pub fn report(&self) -> String {
+        let mut blocks: Vec<String> = self.errors.iter().cloned().collect();
+        blocks.extend(self.warnings.iter().cloned());
+
+        if self.warnings.len() > 1 {
+            blocks.push(format!("{} warnings", self.warnings.len()));
+        }
+
+        blocks.join("\n\n")
+    }
+}
+
 /// Checks a project or a single file. The error is one that stops everything.
 pub fn check(target: &AxolTarget) -> Result<AxolCheck, String> {
     let mut errors = Vec::new();
@@ -58,6 +72,8 @@ pub fn check(target: &AxolTarget) -> Result<AxolCheck, String> {
             Ok(file) => (Some(file.clone()), vec![file], None),
             Err(e) => return Err(format_message(&e)),
         },
+
+        AxolTarget::Bundle(file) => return Err(format_message(&no_source_code(file))),
     };
 
     let options = AxolRunOptions::default();
@@ -99,6 +115,14 @@ pub fn check(target: &AxolTarget) -> Result<AxolCheck, String> {
         errors: (!errors.is_empty())
             .then(|| format_fire_errors_with_env(&errors, &imports.error_sources, &fire)),
     })
+}
+
+/// The error of checking a `.axol`.
+fn no_source_code(file: &Path) -> String {
+    format!(
+        "'{}' has no source code to check: run 'axol check' in the project it was built from",
+        file.to_string_lossy()
+    )
 }
 
 /// Whether the file has no syntax errors: the ones it has are others.
@@ -204,7 +228,7 @@ pub fn check_source(
 
 /// The paths of the `import("...")` calls, and where each call is. An import
 /// right after `try` is left out: the program is ready for it to fail.
-fn literal_imports(tokens: &[FirePositionedToken]) -> Vec<(&str, &FirePosition)> {
+pub fn literal_imports(tokens: &[FirePositionedToken]) -> Vec<(&str, &FirePosition)> {
     if declares_import(tokens) {
         return Vec::new();
     }
