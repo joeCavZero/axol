@@ -113,13 +113,15 @@ fn it_is_the_same_as_the_folder() {
     world.write("app/axol.toml", &open);
     let all = |world: &World| {
         let test = world.axol(&["test"], "app");
-        let shown = stdout(&test)
+
+        // On Windows, what is outside the project is shown with `\`.
+        let slashed = |text: &str| text.replace('\\', "/");
+        let dir = slashed(&world.dir.to_string_lossy());
+
+        let shown = slashed(&stdout(&test))
             .replace("../rich/", "libs/rich.axol/")
-            .replace(&format!("{}/rich/", world.dir.display()), "libs/rich.axol/")
-            .replace(
-                &format!("{}/util/", world.dir.display()),
-                "libs/rich.axol/@util/",
-            );
+            .replace(&format!("{dir}/rich/"), "libs/rich.axol/")
+            .replace(&format!("{dir}/util/"), "libs/rich.axol/@util/");
 
         // Only the line of code of the first one is not in the other.
         let shown: Vec<String> = shown

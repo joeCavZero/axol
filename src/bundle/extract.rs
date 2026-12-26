@@ -128,6 +128,7 @@ impl Drop for AxolExtraction {
 /// Creates `dir`, which must not exist, and its lock. `None` if someone
 /// deleted it before it was locked.
 fn create_locked(dir: &Path) -> io::Result<Option<File>> {
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut builder = DirBuilder::new();
 
     #[cfg(unix)]
