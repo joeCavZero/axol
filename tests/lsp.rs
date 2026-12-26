@@ -716,12 +716,12 @@ fn hover_shows_the_signature_and_the_documentation() {
         ("/// A.\noper p‸lus(a, b) { }", "oper plus(a, b)", "A."),
         ("/// A.\nmod ‸m { }", "mod m", "A."),
         // A `const` with a short literal, and nothing else, shows it.
-        ("/// A.\nconst ‸x = 12;", "const x = 12", "A."),
+        ("/// A.\nconst ‸x = 12;", "const x: int = 12", "A."),
         ("const ‸x: int = -1;", "const x: int = -1", ""),
         ("const ‸x = \"```\";", "", ""),
-        ("const ‸x = 1 + 2;", "const x", ""),
+        ("const ‸x = 1 + 2;", "const x: int", ""),
         ("const ‸x = f(1);", "const x", ""),
-        ("/// A.\nvar ‸x = 12;", "var x", "A."),
+        ("/// A.\nvar ‸x = 12;", "var x: int", "A."),
         ("/// A.\nvar a, ‸b: int = 1, 2;", "var b: int", "A."),
         (
             "/// A.\nconst ‸f = func(a) -> int { return a; };",
@@ -740,10 +740,10 @@ fn hover_shows_the_signature_and_the_documentation() {
             "Method of `T`.\n\nF.",
         ),
         ("func f(a: int) { ‸a; }", "a: int", ""),
-        ("func f() { for each i, v in [1] { ‸v; } }", "v", ""),
+        ("func f() { for each i, v in [1] { ‸v; } }", "v: int", ""),
         (
             "func f() {\n    /// L.\n    var l = 1;\n    ‸l;\n}",
-            "var l",
+            "var l: int",
             "L.",
         ),
         // Another name shows the original.
@@ -758,15 +758,15 @@ fn hover_shows_the_signature_and_the_documentation() {
             "G.",
         ),
         // What is not documentation of what is below.
-        ("/// A.\n\nvar ‸x = 1;", "var x", ""),
-        ("//// A.\nvar ‸x = 1;", "var x", ""),
-        ("/** A. */\nvar ‸x = 1;", "var x", ""),
-        ("// A.\nvar ‸x = 1;", "var x", ""),
-        ("var y; /// A.\nvar ‸x = 1;", "var x", ""),
-        ("/// Y.\nvar y; var ‸x = 1;", "var x", ""),
-        ("/// A.\n// B.\nvar ‸x = 1;", "var x", ""),
-        ("///\nvar ‸x = 1;", "var x", ""),
-        ("/// A.\n//\n/// B.\nvar ‸x = 1;", "var x", "B."),
+        ("/// A.\n\nvar ‸x = 1;", "var x: int", ""),
+        ("//// A.\nvar ‸x = 1;", "var x: int", ""),
+        ("/** A. */\nvar ‸x = 1;", "var x: int", ""),
+        ("// A.\nvar ‸x = 1;", "var x: int", ""),
+        ("var y; /// A.\nvar ‸x = 1;", "var x: int", ""),
+        ("/// Y.\nvar y; var ‸x = 1;", "var x: int", ""),
+        ("/// A.\n// B.\nvar ‸x = 1;", "var x: int", ""),
+        ("///\nvar ‸x = 1;", "var x: int", ""),
+        ("/// A.\n//\n/// B.\nvar ‸x = 1;", "var x: int", "B."),
         // The std, by all the ways to its files.
         (
             "import(\"io\") as ‸io;",
@@ -811,7 +811,7 @@ fn hover_shows_the_signature_and_the_documentation() {
         ),
     ] {
         let expected = if signature.is_empty() {
-            "````fire\nconst x = \"```\"\n````".to_string()
+            "````fire\nconst x: string = \"```\"\n````".to_string()
         } else {
             shown(signature, docs)
         };
@@ -1031,7 +1031,10 @@ fn the_values_of_the_std_are_known() {
         ("var t: mod; t.‸len();", "module"),
         // By what the std says that it returns.
         ("fs:open(\"a\", \"read\").‸close();", "File"),
-        ("const f = try fs:open(\"a\", \"read\"); f.‸close();", ""),
+        (
+            "const f = try fs:open(\"a\", \"read\"); f.‸close();",
+            "File",
+        ),
         ("fs:read(\"a\").‸lines();", "string"),
         ("fs:list_dir(\"a\").‸len();", "vec"),
         ("net:connect(\"a\").read_line().‸len();", "string"),
@@ -1283,7 +1286,7 @@ fn circles_of_files() {
     // Around the circle, up to what does have one.
     assert_eq!(
         editor.hover(&uri, &using("a:b:a:b:a:‸y;")),
-        shown("b:y as y\nvar y", "Y.")
+        shown("b:y as y: int\nvar y: int", "Y.")
     );
     editor.assert_alive();
 }
@@ -4040,4 +4043,884 @@ fn imports_follow_a_link() {
     assert_eq!(imports_in(&root, "src/by.fire"), ["/link2"]);
     assert_eq!(imports_in(&root, "src/main.fire"), ["/shapes"]);
     assert_checks(&root);
+}
+
+// What is inferred: see `lsp::infer`.
+
+/// The types and functions that the code of these tests uses.
+const TYPES: &str = "import(\"fs\") as fs;
+type Point {
+    var x: int;
+    var y: int;
+    func __new(x, y) { return Point:{x = x, y = y}; }
+    func __add(self, other) { return \"sum\"; }
+    func __less(self, other) { return 1.5; }
+    func __not(self) { return 1b; }
+    func __negate(self) { return Other:{}; }
+    func __concat(self, other) { return 1; }
+    func __and(self, other) { return 2u; }
+    func len(self) { return self.x; }
+    func me(self) { return self; }
+}
+type Child: Point {}
+type Other { var o = 1; }
+func integer() -> int { return 1; }
+func text() { return \"a\"; }
+func maybe() { if fs:exists(\"a\") { return Point(1, 2); } }
+func anything() -> any { return 1; }
+func open_it(p) { return p; }
+func __unused() {}
+";
+
+impl Editor {
+    /// The code that the hover shows at the `‸`, which is after `TYPES` in a function.
+    fn inferred_in(&mut self, code: &str) -> String {
+        self.inferred(&format!("{TYPES}func main() {{ {code} }}\n"))
+    }
+
+    fn inferred(&mut self, marked: &str) -> String {
+        let shown = self.hover("untitled:inferred", marked);
+
+        code_of(&shown)
+    }
+}
+
+/// The code of a hover, without the documentation.
+fn code_of(shown: &str) -> String {
+    let code = shown.strip_prefix("```fire\n").unwrap_or(shown);
+
+    code.split("\n```").next().unwrap().to_string()
+}
+
+/// Asserts the type of `v` in each `var v = ...;`. An empty one is not known.
+fn assert_types(cases: &[(&str, &str)]) {
+    let mut editor = Editor::initialized();
+
+    for (value, expected) in cases {
+        let found = editor.inferred_in(&format!("var ‸v = {value};"));
+
+        let expected = match *expected {
+            "" => "var v".to_string(),
+            expected => format!("var v: {expected}"),
+        };
+
+        assert_eq!(found, expected, "{value}");
+    }
+}
+
+/// Asserts what the hover shows at the `‸` of each code.
+fn assert_inferred(cases: &[(&str, &str)]) {
+    let mut editor = Editor::initialized();
+
+    for (code, expected) in cases {
+        assert_eq!(editor.inferred_in(code), *expected, "{code}");
+    }
+}
+
+#[test]
+fn inferred_literals() {
+    assert_types(&[
+        ("1", "int"),
+        ("1u", "uint"),
+        ("1b", "byte"),
+        ("1.5", "f32"),
+        ("1.5f64", "f64"),
+        ("\"a\"", "string"),
+        ("true", "bool"),
+        ("false", "bool"),
+        ("nil", "nil"),
+        ("(func(a) { return a; })", "func"),
+        ("int", "type"),
+        ("type Point", "type"),
+        ("(1)", "int"),
+        ("-1", "int"),
+        ("[1, 2]", "vec[int]"),
+        ("[1, \"a\"]", "vec[int|string]"),
+        ("[nil, 1]", "vec[int|nil]"),
+        ("[[1], [\"a\"]]", "vec[vec[int]|vec[string]]"),
+        ("[]", "vec"),
+        ("[1, nope]", "vec"),
+        ("{\"a\" = 1}", "map[string -> int]"),
+        ("{1 = \"a\", \"b\" = nil}", "map[int|string -> string|nil]"),
+        ("{}", "map"),
+        ("{\"a\" = nope}", "map"),
+        ("[Point(1, 2)]", "vec[Point]"),
+    ]);
+}
+
+#[test]
+fn inferred_constructions() {
+    assert_types(&[
+        ("Point(1, 2)", "Point"),
+        ("Point:{x = 1, y = 2}", "Point"),
+        ("Child:{x = 1, y = 2}", "Child"),
+        // The `__new` that it inherits makes the other one.
+        ("Child(1, 2)", "Point"),
+        ("Other()", ""),
+    ]);
+}
+
+#[test]
+fn inferred_operators() {
+    assert_types(&[
+        ("7 / 2", "int"),
+        ("1u * 2u", "uint"),
+        ("1b % 2b", "byte"),
+        ("1.5 - 1.0", "f32"),
+        ("2 ** 3", "int"),
+        // Only the left decides.
+        ("1 + nope", "int"),
+        ("1 + nope(2)[3].x * -4", "int"),
+        ("nope + 1", ""),
+        ("\"a\" .. nope", "string"),
+        ("\"a\" .. \"b\" .. \"c\"", "string"),
+        ("1 .. \"a\"", ""),
+        ("nil + 1", ""),
+        // An object gives what its method returns.
+        ("Point(1, 2) + 1", "string"),
+        ("Point(1, 2) < 1", "f32"),
+        ("Point(1, 2) .. 1", "int"),
+        ("Point(1, 2) & 1", "uint"),
+        ("!Point(1, 2)", "byte"),
+        ("-Point(1, 2)", "Other"),
+        ("Point(1, 2) - 1", ""),
+        ("Point(1, 2) > 1", ""),
+        ("Point(1, 2) < 1 < 2", ""),
+        // Comparisons.
+        ("nope == 1", "bool"),
+        ("Point(1, 2) != 1", "bool"),
+        ("1 < nope", "bool"),
+        ("1 < 2 <= 3", "bool"),
+        ("nope < 1", ""),
+        ("nope >= 1", ""),
+        ("!true", "bool"),
+        ("!nope", ""),
+        // They may give the value on the right.
+        ("true && false", "bool"),
+        ("1 < 2 || 3 == 4", "bool"),
+        ("true && 1", ""),
+        ("false || nope", ""),
+        ("true & false", "bool"),
+        ("true | false", "bool"),
+        ("nope & true", ""),
+        // Operations between two values.
+        ("nope is Point", "bool"),
+        ("nope impls Point", "bool"),
+        ("nope as uint", "uint"),
+        ("nope as vec", "vec"),
+        ("nope as Point", "Point"),
+        ("nope as any", ""),
+        // The precedence.
+        ("1 + 1.5 as int", "int"),
+        ("1.5 + 1 as f32", "f32"),
+        ("(1 + 1) as f64", "f64"),
+        ("1 as f64 + 1.0f64", "f64"),
+        ("-1 as uint", "uint"),
+        ("-2.0 ** 2 as f32", "f32"),
+        ("1 + 2 == 3", "bool"),
+        ("\"a\" .. 1 is string", "bool"),
+        ("1 + 1 is int && true", "bool"),
+        ("2 * 3 + 4 .. \"a\" == nope", "bool"),
+    ]);
+
+    let mut editor = Editor::initialized();
+
+    for (code, expected) in [
+        (
+            "oper plus(a, b) { return 1.5; } func f() { var ‸v = nope plus 1; }",
+            "var v: f32",
+        ),
+        (
+            "oper plus(a, b) -> uint { return 1.5; } func f() { var ‸v = nope plus 1 + 2; }",
+            "var v: uint",
+        ),
+        (
+            "mod m { oper plus(a, b) { return \"\"; } } func f() { var ‸v = 1 m:plus 1; }",
+            "var v: string",
+        ),
+        ("func f() { var ‸v = 1 nope 1; }", "var v"),
+        // One that the file declares.
+        (
+            "oper is(a, b) { return 1; } func f() { var ‸v = 1 is int; }",
+            "var v: int",
+        ),
+    ] {
+        assert_eq!(editor.inferred(code), expected, "{code}");
+    }
+}
+
+#[test]
+fn inferred_try() {
+    assert_types(&[
+        ("try integer()", "int|nil"),
+        ("try integer() else 1.5", "int|f32"),
+        ("try integer() else 1", "int"),
+        ("try integer() else -1", "int"),
+        ("try integer() else nil", "int|nil"),
+        ("try integer() else 0 == 0", "bool"),
+        ("try anything()", ""),
+        ("try integer() else nope", ""),
+        ("try throw(\"a\") else 5", "int"),
+        ("try 1 is int else 5", "bool|int"),
+        ("try fs:open(\"a\", \"read\")", "fs:File|nil"),
+    ]);
+}
+
+#[test]
+fn inferred_indices_and_calls() {
+    assert_types(&[
+        ("\"abc\"[1]", "string"),
+        ("[1, 2][0]", "int"),
+        ("[1, \"a\"][0]", "int|string"),
+        ("{\"a\" = 1.5}[\"a\"]", "f32"),
+        ("[][0]", ""),
+        ("nope[0]", ""),
+        ("Point(1, 2)[0]", ""),
+        ("integer()", "int"),
+        ("text()", "string"),
+        ("text().len()", "int"),
+        ("\"x\".len()", "int"),
+        ("\"a,b\".split(\",\")", "vec[string]"),
+        ("\"a,b\".split(\",\")[0].len()", "int"),
+        ("Point(1, 2).x", "int"),
+        ("Point(1, 2).len()", "int"),
+        ("Point(1, 2).me().me()", "Point"),
+        ("maybe()", "Point|nil"),
+        // Of `T|nil`, only `T` has members.
+        ("maybe().x", "int"),
+        ("fs:open(\"a\", \"read\")", "fs:File"),
+        ("fs", ""),
+        // `any`, in the std and in the file.
+        ("[1].pop()", ""),
+        ("{\"a\" = 1}.get(\"a\")", ""),
+        ("anything()", ""),
+        ("open_it(1)", ""),
+        ("nope()", ""),
+        ("nope.x", ""),
+        ("1.x", ""),
+    ]);
+}
+
+#[test]
+fn inferred_from_all_the_values() {
+    assert_inferred(&[
+        ("var ‸a = 10; a = \"x\";", "var a: int|string"),
+        // The same in all the uses.
+        ("var a = 10; a = \"x\"; f(‸a);", "var a: int|string"),
+        ("var a = 10; ‸a = \"x\";", "var a: int|string"),
+        ("var a = 10; if a == nil { ‸a; }", "var a: int"),
+        ("var ‸p = nil; p = Point(1, 2);", "var p: Point|nil"),
+        ("var ‸a; ", "var a: nil"),
+        ("var ‸a; a = 1;", "var a: int|nil"),
+        ("var ‸a = 1; a = nope;", "var a"),
+        ("var ‸a = nope; a = 1;", "var a"),
+        (
+            "var ‸a = 1; if true { loop { a = 1.5; } }",
+            "var a: int|f32",
+        ),
+        ("var ‸a = Point(1, 2); a += 1;", "var a: Point|string"),
+        ("var ‸a = 1.5; a += nope;", "var a: f32"),
+        ("var ‸a = 1; a++; a--;", "var a: int"),
+        ("var ‸a = nil; a += 1;", "var a: nil"),
+        ("var ‸a = nope; a += 1;", "var a"),
+        ("var ‸a, b = 1, \"x\"; a, b = 1.5, 2;", "var a: int|f32"),
+        ("var a, ‸b = 1, \"x\"; a, b = 1.5, 2;", "var b: string|int"),
+        ("var a, ‸b = 1; ", "var b: nil"),
+        (
+            "var v = [1]; var ‸a = 2; v[0], a = 1, \"x\";",
+            "var a: int|string",
+        ),
+        ("const a, ‸b = 1, \"x\";", "const b: string = \"x\""),
+        ("1 + 1 as ‸a;", "var a: int"),
+        ("integer() as ‸a, b;", "var a: int"),
+        ("integer() as a, ‸b;", "var b: nil"),
+        ("func() { return 1; }() as ‸a;", "var a"),
+        ("for (var ‸i = 0; i < 3; i++) {}", "var i: int"),
+        ("for (var ‸i = 0; i < 3; i = i as f64) {}", "var i: int|f64"),
+        // The hint always wins, even if the value is something else.
+        ("var ‸b: uint = \"a\"; b = 1;", "var b: uint"),
+        ("var b: Point|nil = nope; const ‸c = b.x;", "const c: int"),
+        ("var b: any = 1; const ‸c = (b);", "const c"),
+        ("var b: vec[int] = nope; const ‸c = b[0];", "const c: int"),
+        (
+            "var b: map[int -> Point] = nope; const ‸c = b[0];",
+            "const c: Point",
+        ),
+        // What is pushed is not seen.
+        ("var ‸v = [1]; v.push(\"x\");", "var v: vec[int]"),
+        (
+            "var v = [1]; v.push(\"x\"); v[0] = \"x\"; const ‸x = v;",
+            "const x: vec[int] = v\nvar v: vec[int]",
+        ),
+        // A `vec` of anything has the others in it.
+        ("var ‸v = []; v = [1];", "var v: vec"),
+        ("var ‸v = [1]; v = [\"a\"];", "var v: vec[int]|vec[string]"),
+        // Another one with the same name.
+        (
+            "var ‸a = 1; if true { var a = \"x\"; a = 2.5; }",
+            "var a: int",
+        ),
+        (
+            "var a = 1; if true { var ‸a = \"x\"; a = 2.5; } a = nil;",
+            "var a: string|f32",
+        ),
+        (
+            "var a = 1; const f = func() { var ‸a = \"x\"; };",
+            "var a: string",
+        ),
+        (
+            "var ‸a = 1; const f = func(a) { a = \"x\"; };",
+            "var a: int",
+        ),
+        (
+            "var a = 1; const b = a; var a = \"x\"; const ‸c = b;",
+            "const c: int = b\nvar a: int",
+        ),
+    ]);
+}
+
+#[test]
+fn inferred_for_each() {
+    assert_inferred(&[
+        ("for each ‸v in [1, \"a\"] {}", "v: int|string"),
+        ("for each v in [1] { ‸v; }", "v: int"),
+        ("for each ‸i, v in [\"a\"] {}", "i: int"),
+        ("for each i, ‸v in [\"a\"] {}", "v: string"),
+        ("for each ‸k, v in {\"a\" = 1} {}", "k: string"),
+        ("for each k, ‸v in {\"a\" = 1} {}", "v: int"),
+        ("for each ‸v in {\"a\" = 1} {}", "v: int"),
+        ("for each ‸i, v in nope.lines() {}", "i"),
+        ("for each ‸i, v in [] {}", "i: int"),
+        ("for each i, ‸v in [] {}", "v"),
+        ("for each ‸v in nope {}", "v"),
+        ("for each ‸v in Point(1, 2) {}", "v"),
+        (
+            "for each p in [Point(1, 2)] { const ‸x = p.x; }",
+            "const x: int",
+        ),
+    ]);
+}
+
+#[test]
+fn inferred_members() {
+    let mut editor = Editor::initialized();
+
+    for (code, expected) in [
+        ("type T { var ‸a = 1; }", "var a: int"),
+        // All the values that the file gives to a member with the name.
+        (
+            "type T { var ‸a = 1; } func f(t) { t.a = \"x\"; }",
+            "var a: int|string",
+        ),
+        (
+            "type T { var ‸a; } func f() { T:{a = 1.5}; }",
+            "var a: f32|nil",
+        ),
+        (
+            "type T { var a; } func f(t: T) { T:{b = [1, 2], a = 1.5}; t.‸a; }",
+            "var a: f32|nil",
+        ),
+        ("type T { var ‸a = 1; } func f(t) { t.a = nope; }", "var a"),
+        ("type T { var ‸a = 1; } func f() { T:{a = nope}; }", "var a"),
+        ("type T { var ‸a = 1; } func f(t) { t.a++; }", "var a: int"),
+        // Another file gives it something.
+        ("type T { var ‸a; }", "var a"),
+        ("type T { var ‸a = nil; }", "var a"),
+        (
+            "type T { var ‸a: int; } func f(t) { t.a = 1.5; }",
+            "var a: int",
+        ),
+        (
+            "type T { const ‸a = 1; } func f(t) { t.a = 1.5; }",
+            "const a: int = 1",
+        ),
+        // The members of a `mod`.
+        ("mod m { const ‸a = 1.5; }", "const a: f32 = 1.5"),
+        (
+            "mod m { var ‸a = 1; } func f() { m:a = \"x\"; }",
+            "var a: int|string",
+        ),
+        (
+            "mod m { func g() { return 1; } } func f() { var ‸v = m:g(); }",
+            "var v: int",
+        ),
+        // Parameters.
+        ("func f(‸a) { a = 1; }", "a"),
+        ("func f(a) { var ‸b = a; }", "var b"),
+        ("func f(a: string) { var ‸b = a; }", "var b: string"),
+        ("func f(a...: int) { var ‸b = a; }", "var b: vec[int]"),
+        ("func f(‸a...) { }", "a..."),
+        ("type T { func f(‸self) {} }", "self: T"),
+        (
+            "type T { var a = 1; func f(self) { var ‸b = self.a; } }",
+            "var b: int",
+        ),
+        ("type T { func f(a, ‸self) {} }", "self"),
+        ("func f(‸self) {}", "self"),
+        // One that an object may have changed.
+        (
+            "type T { func f(self) { return 1; } } func g(t: T) { t.f = nope; var ‸a = t.f(); }",
+            "var a",
+        ),
+        // The top of the file.
+        ("var ‸a = 1; func f() { a = \"x\"; }", "var a: int|string"),
+        ("var ‸a = 1; var a = \"x\";", "var a"),
+        // A local with the same name.
+        (
+            "var ‸a = 1; func f() { var a = 2; a = \"x\"; }",
+            "var a: int",
+        ),
+    ] {
+        assert_eq!(editor.inferred(code), expected, "{code}");
+    }
+}
+
+#[test]
+fn inferred_returns() {
+    let mut editor = Editor::initialized();
+
+    for (code, expected) in [
+        (
+            "func ‸soma(a: int, b: int) { return a + b; }",
+            "func soma(a: int, b: int) -> int",
+        ),
+        ("func ‸f() -> uint { return 1; }", "func f() -> uint"),
+        // The same in a use.
+        (
+            "func f() { return 1; } func g() { ‸f(); }",
+            "func f() -> int",
+        ),
+        (
+            "func ‸f(a) { if a { return 1; } return \"a\"; }",
+            "func f(a) -> int|string",
+        ),
+        // The end can be reached.
+        ("func ‸f(a) { if a { return 1; } }", "func f(a) -> int|nil"),
+        ("func ‸f(a) { loop { return 1; } }", "func f(a) -> int|nil"),
+        (
+            "func ‸f(a) { if a { return; } return 1; }",
+            "func f(a) -> int|nil",
+        ),
+        ("func ‸f(a) { return 1; f(); }", "func f(a) -> int|nil"),
+        // It can't.
+        (
+            "func ‸f(a) { if a { return 1; } throw(\"b\"); }",
+            "func f(a) -> int",
+        ),
+        (
+            "func ‸f(a) { if a { return 1; } else if !a { return 2.5; } else { throw(\"b\"); } }",
+            "func f(a) -> int|f32",
+        ),
+        (
+            "func ‸f(a) { if a { return 1; } else if !a { return 2.5; } }",
+            "func f(a) -> int|f32|nil",
+        ),
+        (
+            "func ‸f(a) { if a { return 1; } else { g(); } }",
+            "func f(a) -> int|nil",
+        ),
+        (
+            "func ‸f(a) { if a { if a { return 1; } else { return 2; } } else { return 3; } }",
+            "func f(a) -> int",
+        ),
+        // Another `throw` may do anything.
+        (
+            "func throw(a) {} func ‸f(a) { if a { return 1; } throw(\"b\"); }",
+            "func f(a) -> int|nil",
+        ),
+        (
+            "func ‸f(a) { if a { return 1; } throw(\"b\").c; }",
+            "func f(a) -> int|nil",
+        ),
+        // Only `nil`, or not known.
+        ("func ‸f() {}", "func f()"),
+        ("func ‸f() { return; }", "func f()"),
+        ("func ‸f(a) { return a; }", "func f(a)"),
+        ("func ‸f(a) { if a { return 1; } return a; }", "func f(a)"),
+        // Those of the functions inside it are not its.
+        (
+            "func ‸f() { const g = func() { return 1; }; return \"a\"; }",
+            "func f() -> string",
+        ),
+        ("func ‸f() { func g() { return 1; } }", "func f()"),
+        // Itself.
+        (
+            "func ‸f(n) { if n == 0 { return 1; } return n * f(n - 1); }",
+            "func f(n)",
+        ),
+        (
+            "func ‸f(n) { if n == 0 { return 1; } return f(n - 1) * n; }",
+            "func f(n) -> int",
+        ),
+        ("func ‸f(n) { return f(n - 1); }", "func f(n)"),
+        (
+            "func ‸f(n) { if n { return 1; } return g(n); } func g(n) { if n { return \"a\"; } return f(n); }",
+            "func f(n) -> int|string",
+        ),
+        // Other ways to declare one.
+        (
+            "const ‸f = func(x) { return 1; };",
+            "const f = func(x) -> int",
+        ),
+        (
+            "const f = func(x) { return 1; }; const ‸a = f(1);",
+            "const a: int",
+        ),
+        ("oper ‸plus(a, b) { return 1; }", "oper plus(a, b) -> int"),
+        (
+            "type T { func ‸f(self) { return self; } }",
+            "func f(self) -> T",
+        ),
+        // Another name of one.
+        (
+            "func f(a) { return 1; }\nf as g;\nfunc h() { ‸g(1); }",
+            "f as g\nfunc f(a) -> int",
+        ),
+        (
+            "func f(a) { return 1; }\nf as g;\nfunc h() { var ‸b = g(1); }",
+            "var b: int",
+        ),
+    ] {
+        assert_eq!(editor.inferred(code), expected, "{code}");
+    }
+}
+
+#[test]
+fn inferred_in_circles() {
+    assert_inferred(&[
+        ("var ‸x = 1; x = x * 2;", "var x: int"),
+        ("var ‸x = 1; x = -x; x = (x);", "var x: int"),
+        (
+            "var ‸a = 1; var b = \"x\"; a = b; b = a;",
+            "var a: int|string",
+        ),
+        (
+            "var a = 1; var ‸b = \"x\"; a = b; b = a;",
+            "var b: string|int",
+        ),
+        (
+            "var ‸a = 1; var b = a; var c = b; a = c; c = 1.5;",
+            "var a: int|f32",
+        ),
+        ("var ‸a = nil; a = a + 1; a = 5;", "var a: int|nil"),
+        // It would never end.
+        ("var ‸x = 1; x = [x];", "var x"),
+        ("var ‸x = nil; x = {\"a\" = x};", "var x"),
+    ]);
+
+    let mut editor = Editor::initialized();
+
+    for (code, expected) in [
+        ("const ‸a = b; const b = a;", "const a = b\nconst b = a"),
+        ("var ‸a = b + 1; var b = a + 1;", "var a"),
+        (
+            "func ‸f() { return g(); } func g() { return f(); }",
+            "func f()",
+        ),
+        (
+            "type T { var ‸a = 1; func f(self) { self.a = self.a + 1; } }",
+            "var a: int",
+        ),
+    ] {
+        let found = editor.inferred(code);
+
+        assert!(expected.starts_with(&found), "{code}: {found}");
+    }
+
+    // Between files.
+    let root = write_project(
+        "lsp-inferred-circle",
+        &[
+            ("src/main.fire", MAIN),
+            (
+                "src/a.fire",
+                "import(\"/b\") as b;\nfunc even(n) {\n    if n == 0 { return true; }\n    return b:odd(n - 1);\n}\n",
+            ),
+            (
+                "src/b.fire",
+                "import(\"/a\") as a;\nfunc odd(n) {\n    if n == 0 { return 1; }\n    return a:even(n - 1);\n}\n",
+            ),
+        ],
+    );
+    let uri = uri_of(&root.join("src/main.fire"));
+    let marked = "import(\"/a\") as a;\nfunc main() { var ‸x = a:even(1); }";
+
+    assert_eq!(code_of(&editor.hover(&uri, marked)), "var x: bool|int");
+}
+
+#[test]
+fn inferred_in_other_files() {
+    let mut editor = Editor::initialized();
+
+    let root = write_project(
+        "lsp-inferred-files",
+        &[
+            ("src/main.fire", MAIN),
+            (
+                "src/geo/mod.fire",
+                "/// How many.\nvar total = 10;\n\
+                 type Point { var x = 1.5; func __new() { return Point:{}; } }\n\
+                 type _Hidden { var h = 1; }\n\
+                 mod inner { type Deep { var d = 1; } var changes = 1; const fixed = 1; }\n\
+                 func make() { return Point(); }\n\
+                 func hidden() { return _Hidden:{}; }\n\
+                 func both() { if total > 1 { return Point(); } return [inner:Deep:{}]; }\n",
+            ),
+        ],
+    );
+    let geo = root.join("src/geo/mod.fire");
+    let main = uri_of(&root.join("src/main.fire"));
+
+    let mut ask = |code: &str| {
+        let start = "import(\"/geo\") as g;\nimport(\"/geo\"):Point as Dot;\n";
+
+        code_of(&editor.hover(&main, &format!("{start}{code}")))
+    };
+
+    for (code, expected) in [
+        ("func f() { g:‸total; }", "var total: int"),
+        ("func f() { g:‸make(); }", "func make() -> Dot"),
+        ("func f() { var ‸p = g:make(); }", "var p: Dot"),
+        ("func f() { g:make().‸x; }", "var x: f32"),
+        // No name leads to it.
+        ("func f() { var ‸p = g:hidden(); }", "var p: _Hidden"),
+        (
+            "func f() { var ‸p = g:both(); }",
+            "var p: Dot|vec[g:inner:Deep]",
+        ),
+        // The name it has is of something else there.
+        (
+            "func f() { var Dot = 1; var ‸p = g:make(); }",
+            "var p: g:Point",
+        ),
+        // Any file can change it.
+        ("func f() { g:inner:‸changes; }", "var changes"),
+        ("func f() { g:inner:‸fixed; }", "const fixed: int = 1"),
+    ] {
+        assert_eq!(ask(code), expected, "{code}");
+    }
+
+    // What is in the editor, and not saved, is what counts.
+    let uri = uri_of(&geo);
+    editor.open(
+        &uri,
+        "var total = \"new\";\nfunc make() { return [total]; }\n",
+    );
+
+    let marked = "import(\"/geo\") as g;\nfunc main() { var ‸a = g:make(); }";
+    assert_eq!(code_of(&editor.hover(&main, marked)), "var a: vec[string]");
+
+    editor.close(&uri);
+    assert!(editor.hover(&main, marked).contains("var a: g:Point\n"));
+
+    // A library.
+    let game = uri_of(&examples_dir().join("libraries/game/src/main.fire"));
+    let marked = "import(\"@vec2\") as vec2;\nfunc main() { var ‸a = vec2:Vec2(1.0, 2.0); }";
+
+    assert_eq!(code_of(&editor.hover(&game, marked)), "var a: vec2:Vec2");
+}
+
+#[test]
+fn inferred_only_where_nothing_was_shown() {
+    let mut editor = Editor::initialized();
+
+    for (code, expected) in [
+        ("import(\"io\") as ‸io;", "import(\"io\") as io"),
+        ("const ‸io = import(\"io\");", "const io = import(\"io\")"),
+        ("var ‸io = import(\"io\");", "var io = import(\"io\")"),
+        ("type T {} const ‸U = T;", "const U = T\ntype T"),
+        ("const ‸T = type { var x = 1; };", "const T = type"),
+        ("func f(a) {} var ‸g = f;", "var g\nfunc f(a)"),
+        // The documentation stays below.
+        ("/// D.\nvar ‸x = 1;", "var x: int"),
+    ] {
+        assert_eq!(editor.inferred(code), expected, "{code}");
+    }
+
+    assert_eq!(
+        editor.hover("untitled:docs", "/// D.\nvar ‸x = 1;"),
+        shown("var x: int", "D.")
+    );
+}
+
+#[test]
+fn inferred_in_incomplete_files() {
+    let mut editor = Editor::initialized();
+
+    for (code, expected) in [
+        ("func f() { var ‸a = ; }", "var a"),
+        ("func f() { var ‸a = 1 + ; }", "var a"),
+        ("func f() { var ‸a = 1; a = ; }", "var a"),
+        ("func f() { var ‸a = 1; a = \n}", "var a"),
+        ("func f() { var ‸a = 1; a += ; }", "var a"),
+        ("func f() { var ‸a = [1, ; }", "var a"),
+        ("func f() { var ‸a = g(; }", "var a"),
+        ("func f() { var ‸a = 1; if a { ", "var a: int"),
+        ("func f() { var ‸a = 1\n", "var a: int"),
+        ("func f() { var b = 1; b. \n var ‸a = 1.5; }", "var a: f32"),
+        ("func ‸f() { return 1; ", "func f()"),
+        ("func ‸f() { return 1; } func g( {", "func f() -> int"),
+        ("func f() { for each ‸v in  {} }", "v"),
+        ("type T { var ‸a = 1; } func f() { T:{a = }; }", "var a"),
+    ] {
+        assert_eq!(editor.inferred(code), expected, "{code}");
+    }
+
+    editor.assert_alive();
+}
+
+#[test]
+fn inferred_types_have_members() {
+    let mut editor = Editor::with_label_offsets();
+
+    // The hover and the definition of `x.name`.
+    for (code, owner) in [
+        ("var p = maybe(); p.‸len();", "Point"),
+        ("var p = nil; p = Point(1, 2); p.‸len();", "Point"),
+        ("for each p in [Point(1, 2)] { p.‸len(); }", "Point"),
+        (
+            "const f = try fs:open(\"a\", \"read\"); f.‸close();",
+            "File",
+        ),
+        ("var s = text(); s = \"b\"; s.‸len();", "string"),
+        // More than one, or none.
+        ("var p = Point(1, 2); p = \"a\"; p.‸len();", ""),
+        ("var p = 1; p.‸len();", ""),
+        ("var p = Point(1, 2); p = nope; p.‸len();", ""),
+    ] {
+        let shown = editor.hover(
+            "untitled:members",
+            &format!("{TYPES}func main() {{ {code} }}"),
+        );
+
+        let found = shown
+            .split_once("Method of `")
+            .map_or("", |(_, rest)| rest.split('`').next().unwrap());
+
+        assert_eq!(found, owner, "{code}: {shown}");
+    }
+
+    let marked = format!("{TYPES}func main() {{ var p = maybe(); p.‸len(); }}");
+    let (uri, _) = editor.definition("untitled:members", &marked).unwrap();
+    assert_eq!(uri, "untitled:members");
+
+    // What comes after the `.`, and the arguments. A line is incomplete while it is
+    // written, and what is below it still counts.
+    for (code, expected) in [
+        ("var p = maybe(); p.‸", "me"),
+        ("var p = nil; p = Point(1, 2); p.‸", "me"),
+        ("for each p in [Point(1, 2)] { p.‸ }", "me"),
+        ("var f = try fs:open(\"a\", \"read\"); f.‸", "read_line"),
+        ("var v = [1]; v = [\"a\", 1]; v.‸", "push"),
+        ("var p = Point(1, 2); p = \"a\"; p.‸", ""),
+        ("var p = 1; p.‸", ""),
+    ] {
+        let labels = editor.labels(
+            "untitled:members",
+            &format!("{TYPES}func main() {{ {code}\n}}\n"),
+        );
+
+        // When it is not known, all the methods there are.
+        let is_known = !has(&labels, "cancel") && !labels.is_empty();
+
+        assert_eq!(is_known, !expected.is_empty(), "{code}: {labels:?}");
+        assert!(expected.is_empty() || has(&labels, expected), "{code}");
+    }
+
+    for (code, expected) in [
+        ("var p = maybe(); p.__add(‸", "(other)"),
+        ("var f = try fs:open(\"a\", \"read\"); f.write(‸", "text"),
+        ("var p = Point(1, 2); p = \"a\"; p.__add(‸", ""),
+    ] {
+        let found = editor.arguments(
+            "untitled:members",
+            &format!("{TYPES}func main() {{ {code}); }}\n"),
+        );
+
+        let found = found.replace(['«', '»'], "");
+
+        assert_eq!(found.is_empty(), expected.is_empty(), "{code}: {found}");
+        assert!(found.contains(expected), "{code}: {found}");
+    }
+
+    // What renaming needs is certain, and this is not.
+    let (text, at) = cursor(&marked);
+    editor.open("untitled:rename", &text);
+
+    let params = format!("{{\"textDocument\":{{\"uri\":\"untitled:rename\"}},\"position\":{at}}}");
+    let answer = editor.request("textDocument/prepareRename", &params);
+
+    assert!(!answer.to_string().contains("placeholder"), "{answer}");
+}
+
+#[test]
+fn hard_code_to_infer() {
+    let mut editor = Editor::initialized();
+
+    let many = |line: &dyn Fn(usize) -> String, count: usize| -> String {
+        (0..count).map(line).collect::<Vec<_>>().join("\n")
+    };
+
+    let assigned = many(&|n| format!("a = a + {n};"), 1000);
+    let sum = many(&|n| format!("{n} +"), 10_000);
+    let concat = many(&|n| format!("{n} == 1 &&"), 10_000);
+    let chain = many(&|n| format!("func f{n}() {{ return f{}(); }}", n + 1), 3000);
+    let vars = many(&|n| format!("var v{n} = v{};", n + 1), 3000);
+    let circle = many(
+        &|n| format!("func g{n}() {{ return g{}(); }}", (n + 1) % 500),
+        500,
+    );
+    let nested = "(".repeat(5000);
+    let closed = ")".repeat(5000);
+    let nots = "!".repeat(5000);
+    let lists = "[".repeat(5000);
+    let ends = "]".repeat(5000);
+
+    for (code, expected) in [
+        (
+            format!("func f() {{ var ‸a = 1; {assigned} }}"),
+            "var a: int",
+        ),
+        (format!("var ‸a = {sum} 1;"), "var a: int"),
+        (format!("var ‸a = {concat} true;"), "var a: bool"),
+        // Too far away.
+        (
+            format!("{chain} func f3000() {{ return 1; }} var ‸a = f0();"),
+            "var a",
+        ),
+        (
+            format!("{chain} func f3000() {{ return 1; }} var ‸a = f2990();"),
+            "var a: int",
+        ),
+        (format!("{vars} var v3000 = 1; var ‸a = v0 + 1;"), "var a"),
+        (format!("{circle} var ‸a = g0();"), "var a"),
+        (format!("var ‸a = {nested}1{closed};"), "var a"),
+        (format!("var ‸a = {nots}true;"), "var a"),
+        (
+            format!("var ‸a = {lists}1{ends};"),
+            "var a: vec[vec[vec[vec]]]",
+        ),
+    ] {
+        let start = std::time::Instant::now();
+        let found = editor.inferred(&code);
+        let shown: String = code.chars().take(80).collect();
+
+        assert_eq!(found, expected, "{shown}");
+        assert!(start.elapsed().as_secs() < 10, "{shown}");
+    }
+
+    editor.assert_alive();
+}
+
+#[test]
+fn nothing_appears_inside_the_code() {
+    let mut editor = Editor::start();
+    let answer = editor.request("initialize", "{\"capabilities\":{}}");
+
+    assert!(!answer.to_string().contains("inlayHint"), "{answer}");
+
+    let uri = "{\"textDocument\":{\"uri\":\"untitled:a\"}}";
+    let answer = editor.request("textDocument/inlayHint", uri);
+
+    assert_eq!(error_code(&answer), "-32601");
 }

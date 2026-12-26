@@ -6,6 +6,7 @@ use std::rc::Rc;
 use fire::lexer::FireToken;
 
 use super::index::{AxolScope, AxolSymbol, AxolSymbolKind, AxolTokens};
+use super::infer::{returned_type, type_text, variable_type};
 use super::position::{AxolLspPosition, AxolLspRange, AxolTokenPlace, is_inside};
 use super::resolve::{AxolFile, AxolMeaning, AxolWorkspace};
 use super::std_files::BUILTINS;
@@ -67,7 +68,7 @@ pub struct AxolOutline {
 /// The signature and the documentation of the name at `position`.
 pub fn hover(workspace: &AxolWorkspace, position: AxolLspPosition) -> Option<AxolHover> {
     let file = &workspace.file;
-    let (token, meaning) = meaning_at(workspace, position)?;
+    let (token, meaning) = shown_at(workspace, position)?;
     let originals = workspace.originals(meaning);
 
     let mut signatures = Vec::new();
@@ -76,7 +77,7 @@ pub fn hover(workspace: &AxolWorkspace, position: AxolLspPosition) -> Option<Axo
     for (index, meaning) in originals.iter().enumerate() {
         match meaning {
             AxolMeaning::Symbol(file, symbol) if index == 0 || index + 1 == originals.len() => {
-                signatures.push(signature(file, *symbol));
+                signatures.push(inferred_signature(workspace, token, file, *symbol));
             }
 
             AxolMeaning::Module(_) if index == 0 => {
@@ -145,7 +146,7 @@ fn method_owner(meaning: &AxolMeaning) -> Option<&str> {
 
 /// Where the name at `position` was declared.
 pub fn definition(workspace: &AxolWorkspace, position: AxolLspPosition) -> Option<AxolLocation> {
-    let (_, meaning) = meaning_at(workspace, position)?;
+    let (_, meaning) = shown_at(workspace, position)?;
 
     let (file, range) = match &meaning {
         AxolMeaning::Symbol(file, symbol) => {
@@ -268,14 +269,27 @@ pub fn meaning_at(
 ) -> Option<(usize, AxolMeaning)> {
     let file = &workspace.file;
 
-    if !is_inside(&file.text, position) {
-        return None;
-    }
+    tokens_at(file, position).find_map(|token| Some((token, workspace.meaning(file, token)?)))
+}
 
-    touching(file.places(), position)
-        .into_iter()
-        .flatten()
-        .find_map(|token| Some((token, workspace.meaning(file, token)?)))
+/// `meaning_at`, or what is inferred: it may be wrong, and is only for who reads.
+fn shown_at(workspace: &AxolWorkspace, position: AxolLspPosition) -> Option<(usize, AxolMeaning)> {
+    let file = &workspace.file;
+
+    meaning_at(workspace, position).or_else(|| {
+        tokens_at(file, position)
+            .find_map(|token| Some((token, workspace.inferred_meaning(file, token)?)))
+    })
+}
+
+fn tokens_at(file: &AxolFile, position: AxolLspPosition) -> impl Iterator<Item = usize> {
+    let tokens = if is_inside(&file.text, position) {
+        touching(file.places(), position)
+    } else {
+        [None, None]
+    };
+
+    tokens.into_iter().flatten()
 }
 
 /// The token that has the character at `position`, and the one that ends right
@@ -362,14 +376,77 @@ pub fn function_signature(file: &AxolFile, symbol: usize, has_self: bool) -> Opt
     })
 }
 
+/// `signature`, with the types that are not written and can be inferred, as the token
+/// `at` of the file of the request would write them.
+fn inferred_signature(
+    workspace: &AxolWorkspace,
+    at: usize,
+    file: &Rc<AxolFile>,
+    symbol: usize,
+) -> String {
+    let index = &file.index;
+    let declared = &index.symbols[symbol];
+
+    // What it is another name of is shown below it.
+    let is_import = declared
+        .value
+        .is_some_and(|value| index.import_at(value.0).is_some() && index.is_path(value));
+
+    let has_type = declared.hint.is_none()
+        && !is_import
+        && match declared.kind {
+            AxolSymbolKind::Var
+            | AxolSymbolKind::Const
+            | AxolSymbolKind::Field
+            | AxolSymbolKind::Each => true,
+
+            // The others may get anything.
+            AxolSymbolKind::Param => workspace.self_type(file, symbol).is_some(),
+            _ => false,
+        };
+
+    let hint = has_type
+        .then(|| variable_type(workspace, file, symbol))
+        .flatten()
+        .map(|found| type_text(workspace, at, &found));
+
+    // The value may be what the function gives: `func() { ... }()`.
+    let is_whole = declared.value.is_none() || index.is_literal(symbol);
+
+    let gives =
+        declared.returns.is_none() && is_whole && function_signature(file, symbol, false).is_some();
+
+    let returns = gives
+        .then(|| returned_type(workspace, file, symbol))
+        .flatten()
+        .filter(|found| !found.is_nil())
+        .map(|found| type_text(workspace, at, &found));
+
+    let mut text = signature_with(file, symbol, hint.as_deref());
+
+    if let Some(returns) = returns {
+        text.push_str(&format!(" -> {returns}"));
+    }
+
+    text
+}
+
 /// The declaration as it is in the file, without its body.
 pub fn signature(file: &Rc<AxolFile>, symbol: usize) -> String {
+    signature_with(file, symbol, None)
+}
+
+/// `signature`, with this type hint if there is none.
+fn signature_with(file: &Rc<AxolFile>, symbol: usize, inferred: Option<&str>) -> String {
     let index = &file.index;
     let declared = &index.symbols[symbol];
 
     match declared.kind {
         AxolSymbolKind::Var | AxolSymbolKind::Const | AxolSymbolKind::Field => {}
-        AxolSymbolKind::Param | AxolSymbolKind::Each => return file.source(declared.tokens).into(),
+
+        AxolSymbolKind::Param | AxolSymbolKind::Each => {
+            return with_hint(file.source(declared.tokens), inferred);
+        }
 
         AxolSymbolKind::Func
         | AxolSymbolKind::Oper
@@ -383,7 +460,7 @@ pub fn signature(file: &Rc<AxolFile>, symbol: usize) -> String {
     // One of the names of a declaration that may have more.
     let name_end = declared.hint.map_or(declared.token + 1, |(_, end)| end);
 
-    let name = file.source((declared.token, name_end));
+    let name = with_hint(file.source((declared.token, name_end)), inferred);
 
     let value = match (declared.header, declared.value) {
         (Some(header), _) => Some(dedented(file, header)),
@@ -402,6 +479,13 @@ pub fn signature(file: &Rc<AxolFile>, symbol: usize) -> String {
         Some(value) if declared.from_as => format!("{value} as {name}"),
         Some(value) => format!("{word} {name} = {value}"),
         None => format!("{word} {name}"),
+    }
+}
+
+fn with_hint(name: &str, hint: Option<&str>) -> String {
+    match hint {
+        Some(hint) => format!("{name}: {hint}"),
+        None => name.to_string(),
     }
 }
 

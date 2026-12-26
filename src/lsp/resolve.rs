@@ -18,6 +18,7 @@ use fire::lexer::FireToken;
 
 use super::analyze::{AxolHome, canonical, find_home};
 use super::index::{AxolIndex, AxolScope, AxolSymbolKind, AxolTokens};
+use super::infer::value_at;
 use super::position::{AxolTokenPlace, token_places};
 use super::std_files;
 use super::uri::{file_path, file_uri};
@@ -122,6 +123,7 @@ pub enum AxolMeaning {
 }
 
 /// What an expression gives, as far as it can be known.
+#[derive(Clone)]
 pub(super) enum Value {
     /// What `import` gives.
     File(Rc<AxolFile>),
@@ -299,6 +301,28 @@ impl AxolWorkspace {
         Some(file_uri(linked.as_ref().unwrap_or(&file.path)))
     }
 
+    /// What the token `at` stands for, when `meaning` does not know: the member of a
+    /// value whose type is inferred. It is not certain, so it is only to be shown.
+    pub fn inferred_meaning(&self, file: &Rc<AxolFile>, at: usize) -> Option<AxolMeaning> {
+        let index = &file.index;
+        let name = index.name(at)?;
+        let before = at.checked_sub(1)?;
+
+        if !matches!(index.token(before), Some(FireToken::Dot)) {
+            return None;
+        }
+
+        let value = value_at(self, file, (index.chain_start(before)?, before))?;
+
+        self.member(&value, name, false)
+    }
+
+    /// `evaluate`, or what is inferred.
+    fn evaluate_or_infer(&self, file: &Rc<AxolFile>, tokens: AxolTokens) -> Option<Value> {
+        self.evaluate(file, tokens)
+            .or_else(|| value_at(self, file, tokens))
+    }
+
     /// What the token `at` of `file` stands for: a name, used or declared, or
     /// the text of an import.
     pub fn meaning(&self, file: &Rc<AxolFile>, at: usize) -> Option<AxolMeaning> {
@@ -424,6 +448,21 @@ impl AxolWorkspace {
         look()
     }
 
+    /// Runs `look` with this limit, and leaves everything else as it was: what it could
+    /// not find changes nothing for the others.
+    pub(super) fn for_limit<T>(&self, limit: usize, look: impl FnOnce() -> T) -> T {
+        let steps = self.steps.replace(limit);
+        let depth = self.depth.replace(0);
+        let gave_up = self.gave_up.get();
+
+        let found = look();
+
+        self.steps.set(steps);
+        self.depth.set(depth);
+        self.gave_up.set(gave_up);
+        found
+    }
+
     /// Whether some answer since the start is not there because of a limit.
     pub(super) fn gave_up(&self) -> bool {
         self.gave_up.get()
@@ -433,7 +472,7 @@ impl AxolWorkspace {
     pub fn members_before(&self, file: &Rc<AxolFile>, dot: usize) -> Option<AxolMembers> {
         let start = file.index.chain_start(dot)?;
 
-        let Some(value) = self.evaluate(file, (start, dot)) else {
+        let Some(value) = self.evaluate_or_infer(file, (start, dot)) else {
             let is_number = matches!(
                 file.index.token(start),
                 Some(
@@ -636,7 +675,7 @@ impl AxolWorkspace {
         let value = match index.name(last).filter(|_| is_member) {
             Some(name) => {
                 let dot = last - 1;
-                let receiver = self.evaluate(file, (index.chain_start(dot)?, dot))?;
+                let receiver = self.evaluate_or_infer(file, (index.chain_start(dot)?, dot))?;
 
                 let AxolMeaning::Symbol(owner, symbol) = self.member(&receiver, name, false)?
                 else {
@@ -650,7 +689,7 @@ impl AxolWorkspace {
                 self.value_of(&owner, symbol)?
             }
 
-            None => self.evaluate(file, (index.chain_start(open)?, open))?,
+            None => self.evaluate_or_infer(file, (index.chain_start(open)?, open))?,
         };
 
         match value {
@@ -721,7 +760,7 @@ impl AxolWorkspace {
 
     // Files.
 
-    fn import(&self, file: &AxolFile, path: &str) -> Option<Rc<AxolFile>> {
+    pub(super) fn import(&self, file: &AxolFile, path: &str) -> Option<Rc<AxolFile>> {
         self.step()?;
 
         let key = (file.path.clone(), path.to_string());
@@ -782,7 +821,12 @@ impl AxolWorkspace {
 
     /// The declaration of `name`, written alone in the token `at`: one of the
     /// file, or one that every file has.
-    fn find(&self, file: &Rc<AxolFile>, name: &str, at: usize) -> Option<(Rc<AxolFile>, usize)> {
+    pub(super) fn find(
+        &self,
+        file: &Rc<AxolFile>,
+        name: &str,
+        at: usize,
+    ) -> Option<(Rc<AxolFile>, usize)> {
         if let Some(symbol) = file.index.find(name, at) {
             return Some((file.clone(), symbol));
         }
@@ -802,7 +846,7 @@ impl AxolWorkspace {
         Some((file, symbol))
     }
 
-    fn builtin_value(&self, name: &str) -> Option<Value> {
+    pub(super) fn builtin_value(&self, name: &str) -> Option<Value> {
         self.builtin(name)
             .map(|(file, symbol)| Value::Object(file, symbol))
     }
@@ -982,7 +1026,7 @@ impl AxolWorkspace {
     }
 
     /// `value:name`, or `value.name`.
-    fn member(&self, value: &Value, name: &str, is_colon: bool) -> Option<AxolMeaning> {
+    pub(super) fn member(&self, value: &Value, name: &str, is_colon: bool) -> Option<AxolMeaning> {
         let (file, symbol) = match value {
             Value::File(file) if is_colon && !name.starts_with('_') => {
                 let globals = file.index.globals();
@@ -1072,7 +1116,7 @@ impl AxolWorkspace {
     }
 
     /// The value of a name, if it always is the same.
-    fn value_of(&self, file: &Rc<AxolFile>, symbol: usize) -> Option<Value> {
+    pub(super) fn value_of(&self, file: &Rc<AxolFile>, symbol: usize) -> Option<Value> {
         self.step()?;
 
         let key = (file.path.clone(), symbol);
@@ -1113,20 +1157,9 @@ impl AxolWorkspace {
             AxolSymbolKind::Type => Some(Value::Type(file.clone(), symbol)),
             AxolSymbolKind::Mod => Some(Value::Mod(file.clone(), symbol)),
 
-            AxolSymbolKind::Param => {
-                let method = declared.parent?;
-                let owner = index.symbols[method].parent?;
-
-                let is_self = declared.name == "self"
-                    && index.symbols[method].kind == AxolSymbolKind::Method
-                    && index
-                        .symbols
-                        .iter()
-                        .position(|other| other.parent == Some(method))
-                        == Some(symbol);
-
-                is_self.then(|| Value::Object(file.clone(), owner))
-            }
+            AxolSymbolKind::Param => self
+                .self_type(file, symbol)
+                .map(|owner| Value::Object(file.clone(), owner)),
 
             AxolSymbolKind::Each => None,
 
@@ -1147,6 +1180,23 @@ impl AxolWorkspace {
                 }
             }
         }
+    }
+
+    /// The type of the object that the parameter `symbol` is, if it is the `self` of a
+    /// method.
+    pub(super) fn self_type(&self, file: &AxolFile, symbol: usize) -> Option<usize> {
+        let symbols = &file.index.symbols;
+        let method = symbols[symbol].parent?;
+        let owner = symbols[method].parent?;
+
+        let is_self = symbols[symbol].name == "self"
+            && symbols[method].kind == AxolSymbolKind::Method
+            && symbols
+                .iter()
+                .position(|other| other.parent == Some(method))
+                == Some(symbol);
+
+        is_self.then_some(owner)
     }
 
     /// A value of the type that a hint names: `T`, `geo:T`, `vec[T]` or `T|nil`.
@@ -1250,7 +1300,7 @@ impl AxolMeaning {
 }
 
 /// What a file shows to those that import it.
-fn exports(file: &Rc<AxolFile>) -> Vec<AxolMeaning> {
+pub(super) fn exports(file: &Rc<AxolFile>) -> Vec<AxolMeaning> {
     last_of_each(&file.index, file.index.globals())
         .into_iter()
         .filter(|symbol| !file.index.symbols[*symbol].name.starts_with('_'))
@@ -1260,7 +1310,7 @@ fn exports(file: &Rc<AxolFile>) -> Vec<AxolMeaning> {
 
 /// Whether what is written in a declaration leaves it possible: it is a type or
 /// module, or another name.
-fn may_name_a_type(file: &AxolFile, symbol: usize) -> bool {
+pub(super) fn may_name_a_type(file: &AxolFile, symbol: usize) -> bool {
     let index = &file.index;
     let declared = &index.symbols[symbol];
 

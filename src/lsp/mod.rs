@@ -4,7 +4,7 @@
 //! The errors come from the compiler (`analyze`). What the names are does not:
 //! a file being edited rarely compiles, so that comes from its tokens (`index`
 //! for one file, `resolve` between them; `features`, `complete` and `arguments`
-//! for the answers). `references` finds every use of a name in the project, which
+//! for the answers). `infer` says what a variable without a type hint has. `references` finds every use of a name in the project, which
 //! `rename` changes. `warnings` finds what compiles but is surely wrong, and `fixes`
 //! what can be done about each problem. `lenses` are the buttons that run things, and
 //! `moves` keeps the imports right when a file gets another name. The std is native,
@@ -16,6 +16,7 @@ pub mod complete;
 pub mod features;
 pub mod fixes;
 pub mod index;
+pub mod infer;
 pub mod json;
 pub mod lenses;
 pub mod moves;

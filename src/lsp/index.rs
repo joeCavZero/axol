@@ -7,11 +7,15 @@
 //!
 //! Nothing here looks at other files: see `resolve`.
 
-use std::collections::HashMap;
+use std::cell::OnceCell;
+use std::collections::{HashMap, HashSet};
 
 use fire::lexer::{FireComment, FirePositionedToken, FireToken, scan_source};
 
 use crate::check::declares_import;
+
+/// How many blocks may be one inside the other for `AxolIndex::never_ends`.
+const MAX_BLOCKS: usize = 50;
 
 /// Tokens from the first index to before the second.
 pub type AxolTokens = (usize, usize);
@@ -50,6 +54,66 @@ pub enum AxolScope {
     /// Nowhere: a member of a `mod` or `type` is always `m:x` or `o.x`, even
     /// inside it.
     Member,
+}
+
+/// What a name gets, where it is declared or assigned to, or a function returns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AxolGiven {
+    /// No value is written: `var x;`, `return;`. It is `nil`.
+    Nothing,
+    Value(AxolTokens),
+
+    /// Something is still to be written: `x = ;`.
+    Incomplete,
+}
+
+/// A name that gets another value: `x`, `a:x` or `a.x`.
+#[derive(Debug, Clone, Copy)]
+pub struct AxolAssignment {
+    /// The path that ends in the name. After a `.`, only the name.
+    pub target: AxolTokens,
+    pub is_attribute: bool,
+
+    /// The token of the `=`, `+=`, `++`...
+    pub operator: usize,
+
+    /// With `++` and `--`, it is `Nothing`.
+    pub given: AxolGiven,
+}
+
+/// A variable of a `for each`.
+#[derive(Debug, Clone, Copy)]
+pub struct AxolEach {
+    /// What it goes through.
+    pub through: AxolTokens,
+
+    /// Which of the names it is, and how many there are.
+    pub position: usize,
+    pub count: usize,
+}
+
+/// The blocks of an `if`.
+#[derive(Debug, Default)]
+struct Branches {
+    /// The `{` of each one.
+    blocks: Vec<usize>,
+    has_else: bool,
+}
+
+/// The places where the names of a file get their values, by name.
+#[derive(Debug, Default)]
+struct Given {
+    /// By symbol, for those that are written alone.
+    alone: HashMap<usize, Vec<usize>>,
+
+    /// `a:x` and `a.x`.
+    members: HashMap<String, Vec<usize>>,
+
+    /// `T:{x = 1}`: the values.
+    fields: HashMap<String, Vec<AxolTokens>>,
+
+    /// By function.
+    returns: HashMap<usize, Vec<AxolGiven>>,
 }
 
 #[derive(Debug, Clone)]
@@ -99,6 +163,9 @@ pub struct AxolSymbol {
 
     pub value: Option<AxolTokens>,
 
+    /// `value`, or why there is none.
+    pub given: AxolGiven,
+
     /// The `///` lines above it, without the slashes.
     pub docs: Option<String>,
 }
@@ -146,6 +213,29 @@ pub struct AxolIndex {
 
     /// Where only the `in` of a `for each` can be.
     before_in: Vec<usize>,
+
+    /// In the order they are written.
+    assignments: Vec<AxolAssignment>,
+
+    /// The names of `assigned` and `attributes`.
+    assigned_names: HashSet<String>,
+
+    /// The fields of each `T:{x = 1}`: the name and the value.
+    constructed: Vec<(usize, AxolTokens)>,
+
+    /// What each `return` gives, with the number of its function.
+    returns: Vec<(usize, AxolGiven)>,
+
+    /// The variables of `for each`, by symbol.
+    each: HashMap<usize, AxolEach>,
+
+    /// The last statement of each block, by its `{`.
+    last_statements: HashMap<usize, AxolTokens>,
+
+    /// Each `if`, by where it starts.
+    branches: HashMap<usize, Branches>,
+
+    given: OnceCell<Given>,
 }
 
 impl AxolIndex {
@@ -176,6 +266,14 @@ impl AxolIndex {
         index.docs = comments.top();
         index.own_import = own_import;
         index.tokens = scan.tokens;
+
+        index.assigned_names = index
+            .assignments
+            .iter()
+            .filter_map(|assignment| index.name(assignment.target.1 - 1))
+            .map(String::from)
+            .collect();
+
         index
     }
 
@@ -210,8 +308,12 @@ impl AxolIndex {
     /// What `name` is, written alone in the token `at`: the innermost
     /// declaration wins, and the last one of the same place.
     pub fn find(&self, name: &str, at: usize) -> Option<usize> {
+        self.find_in(name, at, self.function_at(at))
+    }
+
+    /// `find`, when the function around `at` is known.
+    pub fn find_in(&self, name: &str, at: usize, function: usize) -> Option<usize> {
         let same = self.by_name.get(name)?;
-        let function = self.function_at(at);
 
         same.iter()
             .map(|index| (*index, &self.symbols[*index]))
@@ -259,6 +361,13 @@ impl AxolIndex {
 
         found.sort_unstable();
         found
+    }
+
+    /// The symbols with the name of `symbol`, itself included.
+    pub fn same_name(&self, symbol: usize) -> impl Iterator<Item = usize> + '_ {
+        let same = self.by_name.get(&self.symbols[symbol].name);
+
+        same.into_iter().flatten().copied()
     }
 
     /// Whether the token `at` is where a type goes.
@@ -320,6 +429,10 @@ impl AxolIndex {
     /// Whether something in the file gives another value to `symbol`.
     pub fn is_reassigned(&self, symbol: usize) -> bool {
         let declared = &self.symbols[symbol];
+
+        if !self.assigned_names.contains(&declared.name) {
+            return false;
+        }
 
         // `m.x = 1` is `m:x = 1`. In a type, each object has its own.
         let is_of_module = declared.scope == AxolScope::Member
@@ -593,14 +706,140 @@ impl AxolIndex {
         }
     }
 
-    /// The innermost function around the token `at`.
-    fn function_at(&self, at: usize) -> usize {
-        self.functions
+    /// The innermost function around the token `at`: 0 if there is none.
+    pub fn function_at(&self, at: usize) -> usize {
+        // They are in the order they start.
+        let started = self.functions.partition_point(|(from, _)| *from <= at);
+
+        self.functions[..started]
             .iter()
-            .enumerate()
-            .rev()
-            .find(|(_, (from, to))| (*from..*to).contains(&at))
-            .map_or(0, |(function, _)| function)
+            .rposition(|(_, to)| at < *to)
+            .unwrap_or(0)
+    }
+
+    // What names get.
+
+    fn given(&self) -> &Given {
+        self.given.get_or_init(|| {
+            let mut given = Given::default();
+
+            for (at, assignment) in self.assignments.iter().enumerate() {
+                let (start, end) = assignment.target;
+
+                let Some(name) = self.name(end - 1) else {
+                    continue;
+                };
+
+                if assignment.is_attribute || end - start > 1 {
+                    let same = given.members.entry(name.to_string()).or_default();
+
+                    same.push(at);
+                } else if let Some(symbol) = self.find(name, start) {
+                    given.alone.entry(symbol).or_default().push(at);
+                }
+            }
+
+            for (name, value) in &self.constructed {
+                if let Some(name) = self.name(*name) {
+                    let same = given.fields.entry(name.to_string()).or_default();
+
+                    same.push(*value);
+                }
+            }
+
+            for (function, value) in &self.returns {
+                given.returns.entry(*function).or_default().push(*value);
+            }
+
+            given
+        })
+    }
+
+    /// Where the name `symbol`, written alone, gets another value.
+    pub fn assignments_to(&self, symbol: usize) -> impl Iterator<Item = &AxolAssignment> {
+        self.assignments_in(self.given().alone.get(&symbol))
+    }
+
+    /// Where a member called `name` gets another value, whatever it is of.
+    pub fn assignments_to_members(&self, name: &str) -> impl Iterator<Item = &AxolAssignment> {
+        self.assignments_in(self.given().members.get(name))
+    }
+
+    fn assignments_in(&self, found: Option<&Vec<usize>>) -> impl Iterator<Item = &AxolAssignment> {
+        let found = found.map_or(&[] as &[usize], Vec::as_slice);
+
+        found.iter().map(|at| &self.assignments[*at])
+    }
+
+    /// What a field called `name` gets in each `T:{name = 1}`.
+    pub fn constructed_with(&self, name: &str) -> &[AxolTokens] {
+        self.given()
+            .fields
+            .get(name)
+            .map_or(&[], |values| values.as_slice())
+    }
+
+    pub fn each(&self, symbol: usize) -> Option<&AxolEach> {
+        self.each.get(&symbol)
+    }
+
+    /// The `{` of the body of a function.
+    pub fn body(&self, symbol: usize) -> Option<usize> {
+        self.symbols[symbol].body
+    }
+
+    /// What each `return` of the function whose body starts at `open` gives. Those of
+    /// the functions inside it are not there.
+    pub fn returns(&self, open: usize) -> &[AxolGiven] {
+        self.functions[1..]
+            .binary_search_by_key(&open, |(from, _)| *from)
+            .ok()
+            .and_then(|function| self.given().returns.get(&(function + 1)))
+            .map_or(&[], |values| values.as_slice())
+    }
+
+    /// Whether what is after the block that starts at `open` is surely never reached
+    /// from its end: it ends in a `return`, a `throw(...)` of Axol, or an `if` with an
+    /// `else` whose blocks all end so.
+    pub fn never_ends(&self, open: usize) -> bool {
+        self.never_ends_at(open, MAX_BLOCKS)
+    }
+
+    fn never_ends_at(&self, open: usize, depth: usize) -> bool {
+        let last = self.last_statements.get(&open);
+
+        // Without its `}`, there may be more to come.
+        let (Some(&(start, end)), Some(_), Some(depth)) =
+            (last, self.pair(open), depth.checked_sub(1))
+        else {
+            return false;
+        };
+
+        match self.token(start) {
+            Some(FireToken::Return) => true,
+            Some(FireToken::LeftCurlyBrace) => self.never_ends_at(start, depth),
+
+            Some(FireToken::If) => self.branches.get(&start).is_some_and(|branches| {
+                branches.has_else
+                    && branches
+                        .blocks
+                        .iter()
+                        .all(|open| self.never_ends_at(*open, depth))
+            }),
+
+            Some(FireToken::Identifier(name)) => {
+                let is_call = matches!(self.token(start + 1), Some(FireToken::LeftParenthesis))
+                    && self.pair(start + 1).is_some_and(|close| {
+                        close + 1 == end
+                            || close + 2 == end
+                                && matches!(self.token(close + 1), Some(FireToken::Semicolon))
+                    });
+
+                name == "throw" && is_call && self.find("throw", start).is_none()
+            }
+
+            _ => false,
+        }
     }
 }
 
@@ -774,6 +1013,9 @@ struct Frame {
 
     /// How many `{` are open, this one included.
     braces: usize,
+
+    /// In a `T:{x = 1}`, the name of the field being read and where its value starts.
+    field: Option<(usize, usize)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -787,6 +1029,7 @@ enum StatementKind {
     If,
     Match,
     For,
+    Return,
     Other,
 }
 
@@ -818,6 +1061,15 @@ struct Statement {
 
     /// Names of `for (var i...)`, visible up to the end.
     outer: Vec<usize>,
+
+    /// The assignments that it is, one for each target. `None` for `v[0]`.
+    targets: Vec<Option<usize>>,
+
+    /// Where what a `for each` goes through starts.
+    through: Option<usize>,
+
+    /// If it is an `if`.
+    branches: Branches,
 }
 
 impl Statement {
@@ -834,6 +1086,9 @@ impl Statement {
             had_block: false,
             inner: Vec::new(),
             outer: Vec::new(),
+            targets: Vec::new(),
+            through: None,
+            branches: Branches::default(),
         }
     }
 }
@@ -866,6 +1121,14 @@ impl<'a> Builder<'a> {
                 supers: Vec::new(),
                 type_items: Vec::new(),
                 before_in: Vec::new(),
+                assignments: Vec::new(),
+                assigned_names: HashSet::new(),
+                constructed: Vec::new(),
+                returns: Vec::new(),
+                each: HashMap::new(),
+                last_statements: HashMap::new(),
+                branches: HashMap::new(),
+                given: OnceCell::new(),
             },
 
             frames: vec![Frame {
@@ -882,6 +1145,7 @@ impl<'a> Builder<'a> {
                 parens: 0,
                 brackets: 0,
                 braces: 0,
+                field: None,
             }],
         }
     }
@@ -1225,8 +1489,18 @@ impl<'a> Builder<'a> {
                 at + 1
             }
 
-            FireToken::While | FireToken::Return | FireToken::Break | FireToken::Continue => {
+            FireToken::While | FireToken::Break | FireToken::Continue => {
                 self.begin(StatementKind::Other, at);
+                at + 1
+            }
+
+            FireToken::Return => {
+                self.begin(StatementKind::Return, at);
+
+                if let Some(statement) = &mut self.frame_mut().statement {
+                    statement.value = Some(at + 1);
+                }
+
                 at + 1
             }
 
@@ -1263,8 +1537,40 @@ impl<'a> Builder<'a> {
             return;
         };
 
-        for name in statement.names {
+        let (open, kind) = (frame.open, frame.kind);
+
+        if kind == FrameKind::Block {
+            self.index
+                .last_statements
+                .insert(open, (statement.start, end));
+        }
+
+        if statement.kind == StatementKind::If {
+            self.index
+                .branches
+                .insert(statement.start, statement.branches);
+        }
+
+        for target in statement.targets.iter().skip(statement.values).flatten() {
+            let assignment = &mut self.index.assignments[*target];
+
+            // `a, b = 1;`. The other operators need all the values.
+            if matches!(
+                self.tokens[assignment.operator].value,
+                FireToken::Equals | FireToken::DoublePlus | FireToken::DoubleMinus
+            ) {
+                assignment.given = AxolGiven::Nothing;
+            }
+        }
+
+        for (position, name) in statement.names.into_iter().enumerate() {
             let symbol = &mut self.index.symbols[name];
+
+            symbol.given = match symbol.value {
+                Some(value) => AxolGiven::Value(value),
+                None if statement.settled && position < statement.values => AxolGiven::Incomplete,
+                None => AxolGiven::Nothing,
+            };
 
             symbol.tokens = (statement.start, end);
 
@@ -1289,8 +1595,28 @@ impl<'a> Builder<'a> {
 
         if let Some(start) = statement.value.take() {
             let name = statement.names.get(statement.values).copied();
+            let target = statement.targets.get(statement.values).copied().flatten();
 
             statement.values += 1;
+
+            if statement.kind == StatementKind::Return {
+                let function = frame.function;
+
+                let given = if start < end {
+                    AxolGiven::Value((start, end))
+                } else {
+                    AxolGiven::Nothing
+                };
+
+                self.index.returns.push((function, given));
+                return;
+            }
+
+            if let Some(target) = target
+                && start < end
+            {
+                self.index.assignments[target].given = AxolGiven::Value((start, end));
+            }
 
             if let Some(name) = name
                 && start < end
@@ -1372,6 +1698,7 @@ impl<'a> Builder<'a> {
             returns: None,
             supers: Vec::new(),
             value: None,
+            given: AxolGiven::Nothing,
             docs: None,
         });
 
@@ -1399,6 +1726,7 @@ impl<'a> Builder<'a> {
         if matches!(self.get(next), Some(FireToken::Equals)) {
             if let Some(statement) = &mut self.frame_mut().statement {
                 statement.value = Some(next + 1);
+                statement.settled = true;
             }
 
             return next + 1;
@@ -1781,6 +2109,10 @@ impl<'a> Builder<'a> {
         if self.is_word(next, "in") && !self.is_first_in_line(next) {
             self.index.marked[next] = true;
             next += 1;
+
+            if let Some(statement) = &mut self.frame_mut().statement {
+                statement.through = Some(next);
+            }
         } else {
             self.index.before_in.push(next);
         }
@@ -1854,6 +2186,7 @@ impl<'a> Builder<'a> {
             parens,
             brackets,
             braces,
+            field: None,
         });
     }
 
@@ -1861,6 +2194,7 @@ impl<'a> Builder<'a> {
     /// closed.
     fn pop(&mut self, end: usize) {
         self.end_statement(end, end);
+        self.end_field(end);
 
         if self.frames.len() == 1 {
             return;
@@ -1886,6 +2220,13 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// Ends the value of a field of a `T:{x = 1}`, if one is being read.
+    fn end_field(&mut self, end: usize) {
+        if let Some((name, start)) = self.frame_mut().field.take() {
+            self.index.constructed.push((name, (start, end)));
+        }
+    }
+
     /// The innermost frame has statements after all.
     fn turn_into_block(&mut self) {
         let index = self.frames.len() - 1;
@@ -1894,6 +2235,7 @@ impl<'a> Builder<'a> {
         if matches!(frame.kind, FrameKind::Map | FrameKind::Object) {
             frame.kind = FrameKind::Block;
             frame.complete = false;
+            frame.field = None;
             frame.statements = index;
         }
     }
@@ -1975,7 +2317,23 @@ impl<'a> Builder<'a> {
                 kind = FrameKind::MatchBody;
             }
 
+            if statement.kind == StatementKind::If {
+                statement.branches.blocks.push(at);
+            }
+
             names = std::mem::take(&mut statement.inner);
+
+            if let Some(start) = statement.through.take() {
+                for (position, name) in names.iter().enumerate() {
+                    let each = AxolEach {
+                        through: (start, at),
+                        position,
+                        count: names.len(),
+                    };
+
+                    self.index.each.insert(*name, each);
+                }
+            }
         }
 
         self.push(kind, at, After::Statement);
@@ -1995,6 +2353,11 @@ impl<'a> Builder<'a> {
     fn block_else(&mut self, at: usize) -> usize {
         match self.get(at + 1) {
             Some(FireToken::LeftCurlyBrace) => {
+                if let Some(statement) = &mut self.frame_mut().statement {
+                    statement.branches.blocks.push(at + 1);
+                    statement.branches.has_else = true;
+                }
+
                 self.push(FrameKind::Block, at + 1, After::Statement);
                 at + 2
             }
@@ -2078,7 +2441,7 @@ impl<'a> Builder<'a> {
                     self.end_value(at);
 
                     if let Some(statement) = &mut self.frame_mut().statement {
-                        if statement.kind == StatementKind::Names {
+                        if statement.kind == StatementKind::Names || !statement.targets.is_empty() {
                             statement.value = Some(at + 1);
                         } else if !statement.settled {
                             statement.commas.push(at);
@@ -2086,6 +2449,7 @@ impl<'a> Builder<'a> {
                     }
                 }
 
+                self.end_field(at);
                 false
             }
 
@@ -2100,6 +2464,8 @@ impl<'a> Builder<'a> {
             | FireToken::DoubleMinus => {
                 if in_statement {
                     self.assignment(at);
+                } else if matches!(token, FireToken::Equals) {
+                    self.field(at);
                 }
 
                 matches!(token, FireToken::DoublePlus | FireToken::DoubleMinus)
@@ -2209,6 +2575,22 @@ impl<'a> Builder<'a> {
         next
     }
 
+    /// Notes the field that gets a value with the `=` at `at`, in a `T:{x = 1}`.
+    fn field(&mut self, at: usize) {
+        let frame = self.frame();
+
+        let is_first =
+            at >= 2 && (frame.open == at - 2 || matches!(self.get(at - 2), Some(FireToken::Comma)));
+
+        if frame.kind == FrameKind::Object
+            && frame.field.is_none()
+            && is_first
+            && self.is_name(at - 1)
+        {
+            self.frame_mut().field = Some((at - 1, at + 1));
+        }
+    }
+
     /// Notes the targets of the assignment at `at`.
     fn assignment(&mut self, at: usize) {
         let Some(statement) = &mut self.frame_mut().statement else {
@@ -2224,6 +2606,13 @@ impl<'a> Builder<'a> {
         let start = statement.start;
         let mut ends = std::mem::take(&mut statement.commas);
         ends.push(at);
+
+        let has_values = !matches!(
+            self.get(at),
+            Some(FireToken::DoublePlus | FireToken::DoubleMinus)
+        );
+
+        let mut targets = Vec::with_capacity(ends.len());
 
         for end in ends {
             let mut first = end;
@@ -2242,11 +2631,31 @@ impl<'a> Builder<'a> {
             let is_attribute =
                 first > start && matches!(self.previous(first), Some(FireToken::Dot));
 
-            if is_attribute && first < end {
+            let target = if is_attribute && first < end {
                 self.index.attributes.push(end - 1);
+                Some((end - 1, end))
             } else if first < end && self.is_name(first) && !is_attribute {
                 self.index.assigned.push((first, end));
-            }
+                Some((first, end))
+            } else {
+                None
+            };
+
+            targets.push(target.map(|target| {
+                self.index.assignments.push(AxolAssignment {
+                    target,
+                    is_attribute,
+                    operator: at,
+                    given: AxolGiven::Incomplete,
+                });
+
+                self.index.assignments.len() - 1
+            }));
+        }
+
+        if let Some(statement) = &mut self.frame_mut().statement {
+            statement.targets = targets;
+            statement.value = has_values.then_some(at + 1);
         }
     }
 }

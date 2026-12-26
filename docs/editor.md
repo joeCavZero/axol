@@ -170,13 +170,13 @@ other lines is still found.
 | `area`                        | the declaration that is seen from there                  |
 | `shapes:area`                 | the one in the module, by the imports and by other names, such as `_square:area as area;` |
 | `import("/shapes")`           | the text of the import leads to the file                 |
-| `p.x`, `p.move()`             | the field or method, if the type of `p` is known         |
+| `p.x`, `p.move()`             | the field or method, if the type of `p` is known or inferred |
 | `m.x`, if `m` is a module     | the same as `m:x`                                        |
 | `Point:{x = 1}`               | `x` is the field                                         |
 | `io:println`, `throw`, `is`   | the description of the std: [see below](#the-std)        |
 | `v.push(1)`, `"a".len()`      | the [method](methods.md), if it is known what `v` is     |
 
-The type of `p` is known when the file says it, and nothing is guessed:
+The type of `p` is certain when the file says it:
 
 - it has a type hint: `p: Point`, `p: geo:Point`, `p: vec[int]` or `p: Point|nil`;
 - it is a `var` or `const` whose value is `Point(...)`, `Point:{...}`, a string,
@@ -186,19 +186,60 @@ The type of `p` is known when the file says it, and nothing is guessed:
   a type hint counts;
 - it is the `self` of a method.
 
+Otherwise it is [inferred](#types-that-are-not-written), if possible. *Hover*, *go to
+definition*, completion and the arguments use that. Renaming, finding uses, the
+warnings and the quick fixes do not: they need to be certain.
+
 Members come from the supertypes too. When one of those is not known, a member
-that the type does not have itself has no answer: it could be there.
-
-What has no answer:
-
-- fields without a type hint: in `line.start.x`, `start` needs one;
-- the items of a `vec` or `map`, and the variables of a `for each`;
-- the value of an operator, an `as` or a `try`: in `const f = try fs:open(...)`,
-  `f` needs a type hint, `const f: fs:File = ...`;
-- the names of a module that start with `_`, from another file.
+that the type does not have itself has no answer: it could be there. Nor do the names
+of a module that start with `_`, from another file.
 
 A file that is open counts as it is in the editor, even if it was not saved. The
 others are read from the disk.
+
+### Types that are not written
+
+With the mouse over a name that has no type hint, the editor shows the type that the
+code gives it:
+
+```fire
+var a = 10;               // var a: int
+const r = add(1, 2);      // const r: int, from what `add` returns
+var p = nil;              // var p: Point|nil, if below there is `p = Point(1, 2);`
+var b: uint = f();        // var b: uint: what is written always wins
+```
+
+It is only a help: it is not an error or a warning, and changes nothing in
+`axol check` or when the program runs. Nothing is written in the middle of the code.
+
+- A `var` has the types of **all** the values it gets, wherever you look at it. An
+  `if p == nil` does not change what is shown inside it.
+- A function without `->` shows what its `return`s give: `func add(a: int, b: int) -> int`.
+  There is a `nil` too, unless its end can't be reached: it ends in a `return`, in a
+  `throw(...)`, or in an `if` with an `else` where all the parts do. If it only
+  returns `nil`, nothing is added.
+- In an operation, the left side decides, as when it runs: `7 / 2` is `int`. If it is
+  an object, the type is what its [special method](operators.md) returns.
+- `try f()` may be `nil`, and `try f() else x` may be `x`.
+- A field has the type of its default value and of all that **its file** gives to a
+  member with the same name.
+- **What a `vec` or `map` has comes only from the value as it was written.** After
+  `var v = [1]; v.push("x");`, it is still `vec[int]`.
+
+The name is shown alone, as `var a`, when the type is not certain:
+
+- if one of the values has a type that is not known: a part of the answer would be
+  wrong;
+- parameters without a type hint, which can get anything, and what comes from them;
+- what the std gives as `any`: `v.pop()`, `m.get(k)`. `v[0]` and `m[k]` are known;
+- `a && b` and `a || b`, if one of the sides is not a `bool`: `true && 1` is `1`;
+- fields that only get `nil` in their file, and the `var`s of a `mod` that other files
+  can change;
+- a `var` declared twice at the top of the file, more than eight types together, and
+  code that is too long to follow.
+
+A type of another module is shown as this file would write it, `fs:File`. If no name
+of the file leads to it, it is only `File`.
 
 ## Completion
 
@@ -272,8 +313,9 @@ folder of the entry file and `tests/`. For a file on its own, only in it.
   `square_area` in `_square:area as square_area;`.
 - If a type and one that it extends, or that extends it, have a member with the same
   name, it is the same member.
-- An `x.name` with an `x` of [unknown type](#what-it-knows-about-names) is not in the
-  list: it could be a member of anything.
+- An `x.name` is not in the list if the type of `x` is not
+  [certain](#what-it-knows-about-names), even if it is inferred: it could be a member
+  of anything.
 
 With the cursor on a name, its uses in the file are highlighted, and those that give
 it a value look different.
@@ -298,7 +340,7 @@ The new name can't be a reserved word nor start with `__`.
 
 ### What it can't be sure of
 
-- **`x.name` when the type of `x` is not known.** It may be the member that you are
+- **`x.name` when the type of `x` is not certain.** It may be the member that you are
   renaming, or another one with the same name. VS Code opens a preview, with these
   uses apart, under `The type of the value is not known`, and you choose which ones to
   change. Editors without that preview leave them as they are, and a message says how
