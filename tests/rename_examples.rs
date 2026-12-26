@@ -27,7 +27,7 @@ const SKIPPED: [&str; 5] = [
 
 /// Members that are used in some `x.name` where the type of `x` is not known: the
 /// editor asks about those uses, and here the answer is always yes.
-const UNCERTAIN: [&str; 9] = [
+const UNCERTAIN: [&str; 11] = [
     // `other.x`, in `__add(self, other)` and `__equal(self, other)`.
     "libraries/vec2/src/mod.fire:20 x",
     "libraries/vec2/src/mod.fire:23 y",
@@ -37,6 +37,9 @@ const UNCERTAIN: [&str; 9] = [
     "operators.fire:5 y",
     "tour.fire:6 x",
     "tour.fire:7 y",
+    // The result of a C function.
+    "ffi.fire:21 quot",
+    "ffi.fire:21 rem",
     // The value of a `try`.
     "throw.fire:16 balance",
 ];
@@ -49,6 +52,14 @@ const COMPARED: [&str; 4] = [
     "is_impls.fire:6 age",
     "is_impls.fire:15 name",
     "is_impls.fire:16 age",
+];
+
+/// Fields that `ffi:struct` gets in a string, which a rename does not change.
+const IN_STRINGS: [&str; 4] = [
+    "ffi.fire:20 id",
+    "ffi.fire:20 value",
+    "ffi.fire:21 quot",
+    "ffi.fire:21 rem",
 ];
 
 /// What the three commands say about the program that a file is of.
@@ -244,6 +255,9 @@ fn renaming_what_the_examples_declare_changes_nothing() {
 
     println!("{} names", renamed.load(Ordering::Relaxed));
     assert_eq!(uncertain.into_inner().unwrap(), expected(&UNCERTAIN));
-    assert_eq!(changed.into_inner().unwrap(), expected(&COMPARED));
+    assert_eq!(
+        changed.into_inner().unwrap(),
+        expected(&[&COMPARED[..], &IN_STRINGS].concat())
+    );
     assert!(renamed.into_inner() > 150);
 }

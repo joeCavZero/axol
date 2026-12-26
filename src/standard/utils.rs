@@ -907,16 +907,32 @@ pub fn new_typed_object(
     type_ptr: FireHeapPtr,
     fields: Vec<(&str, FireBindedCell)>,
 ) -> Result<FireBindedCell, FireError> {
+    let fields = fields
+        .into_iter()
+        .map(|(name, value)| {
+            let name_ptr = ctx.env_mut().ensure_pooled_name_ptr(name.to_string());
+
+            (name_ptr, value)
+        })
+        .collect();
+
+    new_object_of(ctx, type_ptr, fields)
+}
+
+/// `new_typed_object` with names that are already pooled, for what makes many
+/// objects of a type: finding a name is slow.
+pub fn new_object_of(
+    ctx: &mut FireNativeFunctionCallContext,
+    type_ptr: FireHeapPtr,
+    fields: Vec<(FireNamePoolPtr, FireBindedCell)>,
+) -> Result<FireBindedCell, FireError> {
     let mut object_fields = match ctx.get_value(type_ptr) {
         Some(FireValue::Box(FireBox::Type(FireType::Custom(custom)))) => custom.fields.clone(),
         Some(_) => return Err(FireError::ExpectedObject),
         None => return Err(FireError::HeapValueNotFound(type_ptr)),
     };
 
-    for (name, value) in fields {
-        let name_ptr = ctx.env_mut().ensure_pooled_name_ptr(name.to_string());
-        object_fields.insert(name_ptr, value);
-    }
+    object_fields.extend(fields);
 
     let ptr = ctx.create_box(FireBox::Object(FireObject::new(object_fields)));
 

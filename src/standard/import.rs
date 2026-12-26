@@ -43,6 +43,7 @@ use fire::prelude::*;
 
 use crate::debug::error::FireErrorSources;
 use crate::project::{AxolPackage, AxolPackages, MODULE_FILE};
+use crate::standard::package;
 use crate::standard::standard::*;
 use crate::standard::thread::run_module_init;
 use crate::standard::utils::*;
@@ -135,6 +136,14 @@ fn import(
     };
 
     match find_import(&path, importer, imports) {
+        // Each package has its own, instead of the one of the registry.
+        Ok(AxolImportTarget::Std(name)) if name == package::NAME && importer.package.is_some() => {
+            let unit = package::unit_for(ctx.env_mut(), importer.package.clone());
+            let module_ptr = unit.create_module_heap(ctx.env_mut());
+
+            Ok(FireBinded::Immutable(FireCell::Reference(module_ptr)))
+        }
+
         Ok(AxolImportTarget::Std(name)) => match imports.std_registry.get(&name) {
             Some(std_unit) => {
                 let module_ptr = std_unit.create_module_heap(ctx.env_mut());

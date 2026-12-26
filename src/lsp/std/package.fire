@@ -1,0 +1,10 @@
+//! The files that come with a package: a project or a library.
+//!
+//! The package is the one of the file that wrote the `import`, so a library
+//! finds its own files whoever calls it.
+
+/// The absolute path of a file of the package. `path` starts at the folder of
+/// the `axol.toml` and has `/` in every system. It does not look at the disk.
+/// Fails if `path` is empty, absolute or has `..`, and in a file that is not
+/// in a project.
+func path(path: string) -> string {}

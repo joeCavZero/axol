@@ -6,10 +6,10 @@
 //! - 64-bit x86_64 and aarch64, on Linux, macOS and Windows. Elsewhere
 //!   `ffi:open` fails with `ffi is not supported on this platform` (the
 //!   module still compiles).
-//! - Non-variadic C functions with up to 6 parameters of scalar or pointer
-//!   types. No structs by value, no callbacks, no variadic functions
-//!   (`printf`): binding a variadic function is undefined behaviour that
-//!   Axol cannot detect.
+//! - Non-variadic C functions with up to 32 parameters: scalars, pointers and
+//!   structs by value. No callbacks and no variadic functions (`printf`):
+//!   binding a variadic function is undefined behaviour that Axol cannot
+//!   detect.
 //! - A wrong signature is undefined behaviour and can crash the process.
 //!   Axol checks what it can: the Fire types of the arguments, integer
 //!   ranges, the number of arguments, null pointers in `read`/`write`,
@@ -23,36 +23,31 @@
 //!
 //! # Calling
 //!
-//! Each argument is passed as a `u64` (class I: integers, bools, pointers,
-//! sign- or zero-extended to 64 bits), an `f64` (class D) or an `f32` (class
-//! S). The result is read in its class and then cut or extended to the
-//! declared width, since a callee may leave garbage in the high bits of a
-//! 32-bit result.
+//! `bind` classifies the signature once: `abi` says in which register or in
+//! which bytes of the stack each argument goes, as the C convention of the
+//! target does. A call writes its arguments in a block of memory, and `call`
+//! moves them there with a small function in assembly.
 //!
-//! `build.rs` generates one monomorphic trampoline per combination of
-//! classes, which transmutes the function pointer to
-//! `unsafe extern "C" fn(u64, f64, ...) -> R` and calls it. The Rust
-//! compiler then places every argument by position according to the
-//! target's C ABI (System V, AAPCS64, Apple arm64, Windows x64).
-//!
-//! The usual shortcut of passing every integer and every float in separate
-//! register sequences only works where integer and float registers are
-//! assigned independently (System V, AAPCS64). On Windows x64 the N-th
-//! argument goes to the N-th slot whatever its class, so the classes must be
-//! known per position: hence one trampoline per combination.
-//!
-//! Combinations grow as 3^n, so they are limited: any mix of I, D and S up to
-//! 4 parameters, I and D only for 5 and 6 parameters, times 4 return classes
-//! (868 functions). This keeps the build fast.
+//! `structs` has the layouts of `ffi:struct`, and turns objects into the bytes
+//! of a struct and back.
+
+mod abi;
+mod call;
+mod structs;
 
 use std::alloc::{self, Layout};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_void};
+use std::rc::Rc;
 
 use fire::prelude::*;
 
 use crate::standard::utils::*;
+
+use abi::{AbiType, Class, Convention};
+use call::Call;
+use structs::{StructLayout, ValueType};
 
 /// Whether `ffi:open` works on this target.
 const SUPPORTED: bool = cfg!(all(
@@ -65,71 +60,10 @@ const SUPPORTED: bool = cfg!(all(
     )
 ));
 
-const MAX_PARAMS: usize = 6;
+const MAX_PARAMS: usize = 32;
 
 /// Alignment of every `ffi:alloc` block.
 const ALLOC_ALIGN: usize = 16;
-
-// ======================
-// Raw calls
-// ======================
-
-/// An argument in its class.
-#[derive(Debug, Clone, Copy)]
-enum RawArg {
-    I(u64),
-    D(f64),
-    S(f32),
-}
-
-impl RawArg {
-    fn i(&self) -> u64 {
-        match self {
-            Self::I(value) => *value,
-            _ => 0,
-        }
-    }
-
-    fn d(&self) -> f64 {
-        match self {
-            Self::D(value) => *value,
-            _ => 0.0,
-        }
-    }
-
-    fn s(&self) -> f32 {
-        match self {
-            Self::S(value) => *value,
-            _ => 0.0,
-        }
-    }
-}
-
-/// A result in its class.
-#[derive(Debug, Clone, Copy)]
-enum RawRet {
-    V,
-    I(u64),
-    D(f64),
-    S(f32),
-}
-
-/// Calls the C function at the address with the arguments.
-///
-/// Safety: the address must be a C function whose parameters and result
-/// have exactly the classes of the trampoline's key, and `args` must hold
-/// one argument of the right class per parameter.
-type Trampoline = unsafe fn(*const c_void, &[RawArg]) -> RawRet;
-
-mod trampolines {
-    use super::*;
-
-    include!(concat!(env!("OUT_DIR"), "/ffi_trampolines.rs"));
-
-    pub(super) fn find(key: &str) -> Option<Trampoline> {
-        trampoline(key)
-    }
-}
 
 // ======================
 // C types
@@ -205,13 +139,12 @@ impl CType {
         }
     }
 
-    /// The class the value travels in: `V`, `I`, `D` or `S`.
-    fn class(self) -> char {
+    /// How the value travels. `void` does not.
+    fn class(self) -> Class {
         match self {
-            Self::Void => 'V',
-            Self::F32 => 'S',
-            Self::F64 => 'D',
-            _ => 'I',
+            Self::F32 => Class::F32,
+            Self::F64 => Class::F64,
+            _ => Class::Int,
         }
     }
 
@@ -296,9 +229,10 @@ fn expected_fire_type(ctype: CType) -> &'static str {
     }
 }
 
-/// Converts `value` to the class of `ctype`. A `cstr` string is copied into
-/// a `CString` kept in `keep`, so it lives until the call returns.
-fn to_raw(ctype: CType, value: &FfiValue, keep: &mut Vec<CString>) -> Result<RawArg, String> {
+/// The bits of `value` as `ctype`: an integer is sign- or zero-extended to
+/// all of them, and an `f32` is in the low half. A `cstr` string is copied
+/// into a `CString` kept in `keep`, so it lives until the call returns.
+fn to_bits(ctype: CType, value: &FfiValue, keep: &mut Vec<CString>) -> Result<u64, String> {
     let wrong = || {
         format!(
             "expected {} for {:?}, got {}",
@@ -310,7 +244,7 @@ fn to_raw(ctype: CType, value: &FfiValue, keep: &mut Vec<CString>) -> Result<Raw
 
     if let Some((min, max)) = ctype.signed_range() {
         return match value {
-            FfiValue::Int(v) if *v >= min && *v <= max => Ok(RawArg::I(*v as u64)),
+            FfiValue::Int(v) if *v >= min && *v <= max => Ok(*v as u64),
             FfiValue::Int(v) => Err(format!(
                 "{v} is out of range for {:?} ({min} to {max})",
                 ctype.name()
@@ -321,7 +255,7 @@ fn to_raw(ctype: CType, value: &FfiValue, keep: &mut Vec<CString>) -> Result<Raw
 
     if let Some(max) = ctype.unsigned_max() {
         return match value {
-            FfiValue::Uint(v) if *v <= max => Ok(RawArg::I(*v)),
+            FfiValue::Uint(v) if *v <= max => Ok(*v),
             FfiValue::Uint(v) => Err(format!(
                 "{v} is out of range for {:?} (0 to {max})",
                 ctype.name()
@@ -331,18 +265,18 @@ fn to_raw(ctype: CType, value: &FfiValue, keep: &mut Vec<CString>) -> Result<Raw
     }
 
     match (ctype, value) {
-        (CType::Bool, FfiValue::Bool(v)) => Ok(RawArg::I(u64::from(*v))),
-        (CType::U8, FfiValue::Byte(v)) => Ok(RawArg::I(u64::from(*v))),
-        (CType::Ptr, FfiValue::Uint(v)) => Ok(RawArg::I(*v)),
-        (CType::F32, FfiValue::F32(v)) => Ok(RawArg::S(*v)),
-        (CType::F64, FfiValue::F64(v)) => Ok(RawArg::D(*v)),
-        (CType::CStr, FfiValue::Nil) => Ok(RawArg::I(0)),
+        (CType::Bool, FfiValue::Bool(v)) => Ok(u64::from(*v)),
+        (CType::U8, FfiValue::Byte(v)) => Ok(u64::from(*v)),
+        (CType::Ptr, FfiValue::Uint(v)) => Ok(*v),
+        (CType::F32, FfiValue::F32(v)) => Ok(u64::from(v.to_bits())),
+        (CType::F64, FfiValue::F64(v)) => Ok(v.to_bits()),
+        (CType::CStr, FfiValue::Nil) => Ok(0),
 
         (CType::CStr, FfiValue::Str(text)) => match CString::new(text.as_str()) {
             Ok(c_string) => {
                 let ptr = c_string.as_ptr() as u64;
                 keep.push(c_string);
-                Ok(RawArg::I(ptr))
+                Ok(ptr)
             }
 
             Err(_) => Err("a \"cstr\" string must not contain NUL".to_string()),
@@ -369,73 +303,65 @@ unsafe fn copy_c_string(ptr: usize) -> Result<FfiValue, String> {
     }
 }
 
-/// Converts a result of class `raw` to the declared `ctype`, cutting the
-/// bits the callee may have left above the declared width.
-fn from_raw(ctype: CType, raw: RawRet) -> Result<FfiValue, String> {
-    match (ctype, raw) {
-        (CType::Void, _) => Ok(FfiValue::Nil),
-        (CType::F32, RawRet::S(v)) => Ok(FfiValue::F32(v)),
-        (CType::F64, RawRet::D(v)) => Ok(FfiValue::F64(v)),
+/// The value of `ctype` with these bits. The ones over its width are cut: a
+/// function may leave anything there.
+fn from_bits(ctype: CType, bits: u64) -> Result<FfiValue, String> {
+    Ok(match ctype {
+        CType::Void => FfiValue::Nil,
+        CType::F32 => FfiValue::F32(f32::from_bits(bits as u32)),
+        CType::F64 => FfiValue::F64(f64::from_bits(bits)),
+        CType::Bool => FfiValue::Bool(bits as u8 != 0),
+        CType::I8 => FfiValue::Int(i64::from(bits as u8 as i8)),
+        CType::I16 => FfiValue::Int(i64::from(bits as u16 as i16)),
+        CType::I32 => FfiValue::Int(i64::from(bits as u32 as i32)),
+        CType::CLong if C_LONG_BITS == 32 => FfiValue::Int(i64::from(bits as u32 as i32)),
+        CType::I64 | CType::Isize | CType::CLong => FfiValue::Int(bits as i64),
+        CType::U8 => FfiValue::Byte(bits as u8),
+        CType::U16 => FfiValue::Uint(u64::from(bits as u16)),
+        CType::U32 => FfiValue::Uint(u64::from(bits as u32)),
+        CType::CULong if C_LONG_BITS == 32 => FfiValue::Uint(u64::from(bits as u32)),
+        CType::U64 | CType::Usize | CType::CULong | CType::Ptr => FfiValue::Uint(bits),
 
-        (_, RawRet::I(bits)) => Ok(match ctype {
-            CType::Bool => FfiValue::Bool(bits as u8 != 0),
-            CType::I8 => FfiValue::Int(i64::from(bits as u8 as i8)),
-            CType::I16 => FfiValue::Int(i64::from(bits as u16 as i16)),
-            CType::I32 => FfiValue::Int(i64::from(bits as u32 as i32)),
-            CType::CLong if C_LONG_BITS == 32 => FfiValue::Int(i64::from(bits as u32 as i32)),
-            CType::I64 | CType::Isize | CType::CLong => FfiValue::Int(bits as i64),
-            CType::U8 => FfiValue::Byte(bits as u8),
-            CType::U16 => FfiValue::Uint(u64::from(bits as u16)),
-            CType::U32 => FfiValue::Uint(u64::from(bits as u32)),
-            CType::CULong if C_LONG_BITS == 32 => FfiValue::Uint(u64::from(bits as u32)),
-            CType::U64 | CType::Usize | CType::CULong | CType::Ptr => FfiValue::Uint(bits),
-
-            CType::CStr => {
-                // SAFETY: the signature declares a `cstr` result, so a
-                // non-null result is a NUL-terminated string.
-                return unsafe { copy_c_string(bits as usize) };
-            }
-
-            CType::Void | CType::F32 | CType::F64 => FfiValue::Nil,
-        }),
-
-        _ => Err("the result does not match its declared type".to_string()),
-    }
+        CType::CStr => {
+            // SAFETY: the signature declares a `cstr` result, so a non-null
+            // result is a NUL-terminated string.
+            return unsafe { copy_c_string(bits as usize) };
+        }
+    })
 }
 
 /// The bits of `value` as the number type `ctype`, in the low bytes. Out of
 /// range is an error, as in a call. For `bytes`.
 pub(crate) fn number_to_bits(ctype: CType, value: &FfiValue) -> Result<u64, String> {
-    match to_raw(ctype, value, &mut Vec::new()) {
-        Ok(RawArg::I(bits)) => Ok(bits),
-        Ok(RawArg::D(v)) => Ok(v.to_bits()),
-        Ok(RawArg::S(v)) => Ok(u64::from(v.to_bits())),
-        Err(problem) => Err(problem),
-    }
+    to_bits(ctype, value, &mut Vec::new())
 }
 
 /// The value of the number type `ctype` with these bits: the reverse of
 /// `number_to_bits`.
 pub(crate) fn number_from_bits(ctype: CType, bits: u64) -> Result<FfiValue, String> {
-    let raw = match ctype {
-        CType::F32 => RawRet::S(f32::from_bits(bits as u32)),
-        CType::F64 => RawRet::D(f64::from_bits(bits)),
-        _ => RawRet::I(bits),
-    };
-
-    from_raw(ctype, raw)
+    from_bits(ctype, bits)
 }
 
-/// A checked signature with its trampoline.
-#[derive(Clone)]
+/// The type of a parameter.
+#[derive(Debug, Clone)]
+enum ParamType {
+    Value(ValueType),
+
+    /// A pointer to a struct that is copied from an object and back: what
+    /// `by_ref()` gives.
+    Reference(Rc<StructLayout>),
+}
+
+/// A checked signature, ready to be called.
+#[derive(Debug)]
 struct Signature {
-    params: Vec<CType>,
-    result: CType,
-    trampoline: Trampoline,
+    params: Vec<ParamType>,
+    result: ValueType,
+    call: Call,
 }
 
 impl Signature {
-    fn new(params: Vec<CType>, result: CType) -> Result<Self, String> {
+    fn new(params: Vec<ParamType>, result: ValueType) -> Result<Self, String> {
         if params.len() > MAX_PARAMS {
             return Err(format!(
                 "supports at most {MAX_PARAMS} parameters, got {}",
@@ -443,68 +369,163 @@ impl Signature {
             ));
         }
 
-        if params.contains(&CType::Void) {
-            return Err("\"void\" is only valid as the result type".to_string());
+        let mut abi = Vec::with_capacity(params.len());
+        let mut references = 0;
+
+        for param in &params {
+            abi.push(match param {
+                ParamType::Value(value) => match value.abi() {
+                    Some(abi) => abi,
+                    None => return Err("\"void\" is only valid as the result type".to_string()),
+                },
+
+                ParamType::Reference(layout) => {
+                    references += reference_size(layout);
+
+                    AbiType::Scalar {
+                        class: Class::Int,
+                        size: size_of::<usize>(),
+                    }
+                }
+            });
         }
 
-        if params.len() > 4 && params.contains(&CType::F32) {
-            return Err(format!(
-                "\"f32\" parameters are supported in functions of up to 4 parameters, not {}",
-                params.len()
-            ));
-        }
-
-        let key: String = params.iter().map(|param| param.class()).collect::<String>()
-            + ">"
-            + &result.class().to_string();
-
-        match trampolines::find(&key) {
-            Some(trampoline) => Ok(Self {
+        match Call::new(Convention::HOST, &abi, result.abi().as_ref(), references) {
+            Ok(call) => Ok(Self {
                 params,
                 result,
-                trampoline,
+                call,
             }),
 
-            None => Err(format!("the signature {key} is not supported")),
+            Err(problem) => Err(problem),
         }
     }
 
-    /// Calls the function at `addr`.
-    ///
-    /// Safety: `addr` must be a C function with exactly this signature.
-    unsafe fn call(&self, addr: *const c_void, args: &[FfiValue]) -> Result<FfiValue, String> {
-        if args.len() != self.params.len() {
-            return Err(format!(
-                "expected {} {}, got {}",
-                self.params.len(),
-                if self.params.len() == 1 {
-                    "argument"
-                } else {
-                    "arguments"
-                },
-                args.len()
-            ));
+    fn check_count(&self, got: usize) -> Result<(), String> {
+        let expected = self.params.len();
+
+        if got == expected {
+            return Ok(());
         }
 
-        let mut keep = Vec::new();
-        let mut raw_args = Vec::with_capacity(args.len());
+        Err(format!(
+            "expected {expected} {}, got {got}",
+            if expected == 1 {
+                "argument"
+            } else {
+                "arguments"
+            }
+        ))
+    }
 
-        for (index, (ctype, value)) in self.params.iter().zip(args).enumerate() {
-            match to_raw(*ctype, value, &mut keep) {
-                Ok(raw) => raw_args.push(raw),
-                Err(problem) => return Err(format!("argument {}: {problem}", index + 1)),
+    /// Calls the function at `address` with the arguments of `ctx`.
+    ///
+    /// Safety: `address` must be a C function with exactly this signature.
+    unsafe fn call(
+        &self,
+        ctx: &mut FireNativeFunctionCallContext,
+        symbol: &str,
+        address: *const c_void,
+    ) -> Result<FireBindedCell, FireError> {
+        match self.check_count(ctx.args_len()) {
+            Ok(()) => {}
+            Err(problem) => return Err(fail(format!("{symbol}() {problem}"))),
+        }
+
+        let frame = self.call.frame();
+        let mut keep = Vec::new();
+        let mut reference = self.call.extra(&frame);
+
+        for (index, param) in self.params.iter().enumerate() {
+            let cell = arg(ctx, index);
+            let to = self.call.arg(&frame, index);
+
+            // SAFETY: the frame has room for each argument, 8 bytes for a
+            // scalar, and for each struct passed by reference.
+            let written = unsafe {
+                match param {
+                    ParamType::Value(ValueType::Scalar(ctype)) => cell_to_ffi(ctx, &cell)
+                        .and_then(|value| to_bits(*ctype, &value, &mut keep))
+                        .map(|bits| to.cast::<u64>().write(bits)),
+
+                    ParamType::Value(ValueType::Struct(layout)) => {
+                        structs::write_object(ctx, layout, &cell, to, false)
+                    }
+
+                    // Its 8 bytes are zero already.
+                    ParamType::Reference(_) if matches!(cell, FireCell::Nil) => Ok(()),
+
+                    ParamType::Reference(layout) => {
+                        to.cast::<u64>().write(reference as u64);
+                        structs::write_object(ctx, layout, &cell, reference, true)
+                    }
+                }
+            };
+
+            match written {
+                Ok(()) => {}
+                Err(problem) => {
+                    return Err(fail(format!(
+                        "{symbol}() argument {}: {problem}",
+                        index + 1
+                    )));
+                }
+            }
+
+            if let ParamType::Reference(layout) = param {
+                reference = reference.wrapping_add(reference_size(layout));
             }
         }
 
-        // SAFETY: the caller guarantees `addr` has this signature, and
-        // `raw_args` has one argument per parameter in its class. The
-        // strings in `keep` outlive the call.
-        let raw = unsafe { (self.trampoline)(addr, &raw_args) };
+        // SAFETY: the caller guarantees that the function has this signature,
+        // and every argument was written. The strings in `keep` outlive the
+        // call.
+        unsafe { self.call.run(address, &frame) };
 
         drop(keep);
 
-        from_raw(self.result, raw)
+        let mut reference = self.call.extra(&frame);
+
+        for (index, param) in self.params.iter().enumerate() {
+            let ParamType::Reference(layout) = param else {
+                continue;
+            };
+
+            let cell = arg(ctx, index);
+
+            if !matches!(cell, FireCell::Nil) {
+                // SAFETY: the struct written there before the call.
+                match unsafe { structs::update_object(ctx, layout, &cell, reference) } {
+                    Ok(()) => {}
+                    Err(e) => return Err(e),
+                }
+            }
+
+            reference = reference.wrapping_add(reference_size(layout));
+        }
+
+        let from = self.call.result(&frame);
+
+        // SAFETY: the call left its result there: the struct, or the 8 bytes
+        // of a register.
+        unsafe {
+            match &self.result {
+                ValueType::Struct(layout) => structs::read_object(ctx, layout, from),
+
+                ValueType::Scalar(CType::Void) => nil(),
+
+                ValueType::Scalar(ctype) => match from_bits(*ctype, from.cast::<u64>().read()) {
+                    Ok(value) => Ok(ffi_to_cell(ctx, value)),
+                    Err(problem) => Err(fail(format!("{symbol}() {problem}"))),
+                },
+            }
+        }
     }
+}
+
+/// The room of a struct passed by reference: the next one stays aligned.
+fn reference_size(layout: &StructLayout) -> usize {
+    layout.size.next_multiple_of(ALLOC_ALIGN)
 }
 
 // ======================
@@ -685,13 +706,21 @@ thread_local! {
 #[derive(Clone, Copy)]
 struct Types {
     library: FireHeapPtr,
+    structure: FireHeapPtr,
+    reference: FireHeapPtr,
 }
+
+/// A function that needs the types of the module.
+type TypedFunction =
+    fn(&mut FireNativeFunctionCallContext, Types) -> Result<FireBindedCell, FireError>;
 
 pub fn setup(fire: &mut FireEnv) -> Result<FireUnit, FireError> {
     let mut module = FireUnit::library();
 
     let types = Types {
         library: new_type(fire, &mut module, "Library", &[ID_FIELD]),
+        structure: new_type(fire, &mut module, "Struct", &[ID_FIELD]),
+        reference: new_type(fire, &mut module, "StructRef", &[ID_FIELD]),
     };
 
     match register_constant(
@@ -704,15 +733,12 @@ pub fn setup(fire: &mut FireEnv) -> Result<FireUnit, FireError> {
         Err(e) => return Err(e),
     }
 
-    let functions: [(&str, AxolNativeFunction); 10] = [
+    let functions: [(&str, AxolNativeFunction); 7] = [
         ("library_name", library_name),
-        ("sizeof", sizeof),
         ("alloc", alloc_block),
         ("free", free),
         ("cstring", cstring),
         ("read_cstring", read_cstring),
-        ("read", read),
-        ("write", write),
         ("read_bytes", read_bytes),
         ("write_bytes", write_bytes),
     ];
@@ -722,23 +748,35 @@ pub fn setup(fire: &mut FireEnv) -> Result<FireUnit, FireError> {
         Err(e) => return Err(e),
     }
 
-    match module.register_immutable_native_function(fire, "open", move |ctx| open(ctx, types)) {
-        Ok(()) => {}
-        Err(e) => return Err(e),
+    let functions: [(&str, TypedFunction); 5] = [
+        ("open", open),
+        ("struct", structs::new_struct),
+        ("sizeof", sizeof),
+        ("read", read),
+        ("write", write),
+    ];
+
+    for (name, function) in functions {
+        match module.register_immutable_native_function(fire, name, move |ctx| function(ctx, types))
+        {
+            Ok(()) => {}
+            Err(e) => return Err(e),
+        }
     }
 
-    add_method(fire, types.library, "bind", move |ctx| {
-        library_bind(ctx, types)
-    });
-    add_method(fire, types.library, "has", move |ctx| {
-        library_has(ctx, types)
-    });
-    add_method(fire, types.library, "path", move |ctx| {
-        library_path(ctx, types)
-    });
-    add_method(fire, types.library, "close", move |ctx| {
-        library_close(ctx, types)
-    });
+    let methods: [(FireHeapPtr, &str, TypedFunction); 7] = [
+        (types.library, "bind", library_bind),
+        (types.library, "has", library_has),
+        (types.library, "path", library_path),
+        (types.library, "close", library_close),
+        (types.structure, "size", structs::struct_size),
+        (types.structure, "offset", structs::struct_offset),
+        (types.structure, "by_ref", structs::struct_by_ref),
+    ];
+
+    for (type_ptr, name, method) in methods {
+        add_method(fire, type_ptr, name, move |ctx| method(ctx, types));
+    }
 
     Ok(module)
 }
@@ -802,24 +840,65 @@ fn library_name(ctx: &mut FireNativeFunctionCallContext) -> Result<FireBindedCel
     Ok(string_cell(ctx, file))
 }
 
-fn arg_ctype(
-    ctx: &FireNativeFunctionCallContext,
-    name: &str,
-    index: usize,
-) -> Result<CType, FireError> {
-    let type_name = match arg_string(ctx, name, index) {
-        Ok(type_name) => type_name,
-        Err(e) => return Err(e),
+/// The type that `cell` names: a string, a `ffi:Struct` or what its `by_ref()`
+/// gives.
+fn param_type(
+    ctx: &mut FireNativeFunctionCallContext,
+    types: Types,
+    cell: &FireCell,
+) -> Result<ParamType, String> {
+    if let Some(name) = string_of(ctx, cell) {
+        return CType::parse(&name).map(|ctype| ParamType::Value(ValueType::Scalar(ctype)));
+    }
+
+    let of = object_field(ctx, cell, TYPE_FIELD);
+
+    let layout = match object_field(ctx, cell, ID_FIELD) {
+        Some(FireCell::Int(id)) if id >= 0 => structs::layout_of(id as u64),
+        _ => None,
     };
 
-    match CType::parse(&type_name) {
-        Ok(ctype) => Ok(ctype),
+    match (of, layout) {
+        (Some(FireCell::Reference(ptr)), Some(layout)) if ptr == types.structure => {
+            Ok(ParamType::Value(ValueType::Struct(layout)))
+        }
+
+        (Some(FireCell::Reference(ptr)), Some(layout)) if ptr == types.reference => {
+            Ok(ParamType::Reference(layout))
+        }
+
+        _ => Err(format!(
+            "expected a type (a string or a ffi:Struct), got {}",
+            kind_name(ctx, cell)
+        )),
+    }
+}
+
+/// The type of a value in argument `index`.
+fn arg_value_type(
+    ctx: &mut FireNativeFunctionCallContext,
+    types: Types,
+    name: &str,
+    index: usize,
+) -> Result<ValueType, FireError> {
+    let cell = arg(ctx, index);
+
+    match param_type(ctx, types, &cell) {
+        Ok(ParamType::Value(value)) => Ok(value),
+
+        Ok(ParamType::Reference(_)) => Err(fail(format!(
+            "{name}() a by_ref() type is only for the parameters of bind"
+        ))),
+
         Err(problem) => Err(fail(format!("{name}() {problem}"))),
     }
 }
 
 /// `ffi:sizeof(type)`: the size of a C type in bytes.
-fn sizeof(ctx: &mut FireNativeFunctionCallContext) -> Result<FireBindedCell, FireError> {
+fn sizeof(
+    ctx: &mut FireNativeFunctionCallContext,
+    types: Types,
+) -> Result<FireBindedCell, FireError> {
     let name = "ffi:sizeof";
 
     match expect_args(ctx, name, 1) {
@@ -827,13 +906,15 @@ fn sizeof(ctx: &mut FireNativeFunctionCallContext) -> Result<FireBindedCell, Fir
         Err(e) => return Err(e),
     }
 
-    match arg_ctype(ctx, name, 0) {
-        Ok(ctype) => match ctype.size() {
-            Some(size) => Ok(int_cell(size as isize)),
-            None => Err(fail(format!("{name}() \"void\" has no size"))),
-        },
+    let size = match arg_value_type(ctx, types, name, 0) {
+        Ok(ValueType::Scalar(ctype)) => ctype.size(),
+        Ok(ValueType::Struct(layout)) => Some(layout.size),
+        Err(e) => return Err(e),
+    };
 
-        Err(e) => Err(e),
+    match size {
+        Some(size) => Ok(int_cell(usize_to_int(size))),
+        None => Err(fail(format!("{name}() \"void\" has no size"))),
     }
 }
 
@@ -1029,13 +1110,7 @@ unsafe fn read_value(address: usize, ctype: CType) -> Result<FfiValue, String> {
             _ => return Err("\"void\" cannot be read".to_string()),
         };
 
-        let raw = match ctype {
-            CType::F32 => RawRet::S(f32::from_bits(bits as u32)),
-            CType::F64 => RawRet::D(f64::from_bits(bits)),
-            _ => RawRet::I(bits),
-        };
-
-        from_raw(ctype, raw)
+        from_bits(ctype, bits)
     }
 }
 
@@ -1050,12 +1125,8 @@ unsafe fn write_value(address: usize, ctype: CType, value: &FfiValue) -> Result<
         );
     }
 
-    let mut keep = Vec::new();
-
-    let bits = match to_raw(ctype, value, &mut keep) {
-        Ok(RawArg::I(bits)) => bits,
-        Ok(RawArg::D(value)) => value.to_bits(),
-        Ok(RawArg::S(value)) => u64::from(value.to_bits()),
+    let bits = match to_bits(ctype, value, &mut Vec::new()) {
+        Ok(bits) => bits,
         Err(problem) => return Err(problem),
     };
 
@@ -1077,7 +1148,10 @@ unsafe fn write_value(address: usize, ctype: CType, value: &FfiValue) -> Result<
 }
 
 /// `ffi:read(ptr, type, offset?)`: the `type` value at `ptr + offset`.
-fn read(ctx: &mut FireNativeFunctionCallContext) -> Result<FireBindedCell, FireError> {
+fn read(
+    ctx: &mut FireNativeFunctionCallContext,
+    types: Types,
+) -> Result<FireBindedCell, FireError> {
     let name = "ffi:read";
 
     match expect_args_range(ctx, name, 2, 3) {
@@ -1090,22 +1164,31 @@ fn read(ctx: &mut FireNativeFunctionCallContext) -> Result<FireBindedCell, FireE
         Err(e) => return Err(e),
     };
 
-    let ctype = match arg_ctype(ctx, name, 1) {
-        Ok(ctype) => ctype,
+    let value_type = match arg_value_type(ctx, types, name, 1) {
+        Ok(value_type) => value_type,
         Err(e) => return Err(e),
     };
 
-    // SAFETY: the program guarantees that `address` holds a readable
-    // `ctype`; Axol only checked that it is not null.
-    match unsafe { read_value(address, ctype) } {
-        Ok(value) => Ok(ffi_to_cell(ctx, value)),
-        Err(problem) => Err(fail(format!("{name}() {problem}"))),
+    // SAFETY: the program guarantees that `address` holds a readable value
+    // of the type; Axol only checked that it is not null.
+    unsafe {
+        match &value_type {
+            ValueType::Struct(layout) => structs::read_object(ctx, layout, address as *const u8),
+
+            ValueType::Scalar(ctype) => match read_value(address, *ctype) {
+                Ok(value) => Ok(ffi_to_cell(ctx, value)),
+                Err(problem) => Err(fail(format!("{name}() {problem}"))),
+            },
+        }
     }
 }
 
 /// `ffi:write(ptr, type, value, offset?)`: writes `value` as `type` at
 /// `ptr + offset`.
-fn write(ctx: &mut FireNativeFunctionCallContext) -> Result<FireBindedCell, FireError> {
+fn write(
+    ctx: &mut FireNativeFunctionCallContext,
+    types: Types,
+) -> Result<FireBindedCell, FireError> {
     let name = "ffi:write";
 
     match expect_args_range(ctx, name, 3, 4) {
@@ -1118,21 +1201,49 @@ fn write(ctx: &mut FireNativeFunctionCallContext) -> Result<FireBindedCell, Fire
         Err(e) => return Err(e),
     };
 
-    let ctype = match arg_ctype(ctx, name, 1) {
-        Ok(ctype) => ctype,
+    let value_type = match arg_value_type(ctx, types, name, 1) {
+        Ok(value_type) => value_type,
         Err(e) => return Err(e),
     };
 
-    let value = match cell_to_ffi(ctx, &arg(ctx, 2)) {
-        Ok(value) => value,
-        Err(problem) => return Err(fail(format!("{name}() {problem}"))),
+    let cell = arg(ctx, 2);
+
+    let written = match &value_type {
+        ValueType::Struct(layout) => write_struct(ctx, layout, &cell, address),
+
+        // SAFETY: the program guarantees room for a `ctype` at `address`;
+        // Axol only checked that it is not null.
+        ValueType::Scalar(ctype) => cell_to_ffi(ctx, &cell)
+            .and_then(|value| unsafe { write_value(address, *ctype, &value) }),
     };
 
-    // SAFETY: the program guarantees room for a `ctype` at `address`; Axol
-    // only checked that it is not null.
-    match unsafe { write_value(address, ctype, &value) } {
+    match written {
         Ok(()) => nil(),
         Err(problem) => Err(fail(format!("{name}() {problem}"))),
+    }
+}
+
+/// Writes the object `cell` as a struct at `address`, where the program
+/// guarantees room for it. An error writes nothing.
+fn write_struct(
+    ctx: &FireNativeFunctionCallContext,
+    layout: &StructLayout,
+    cell: &FireCell,
+    address: usize,
+) -> Result<(), String> {
+    let mut bytes = vec![0u8; layout.size];
+
+    // SAFETY: `bytes` has the size of the struct, and so does the memory at
+    // `address`, as the program guarantees.
+    unsafe {
+        match structs::write_object(ctx, layout, cell, bytes.as_mut_ptr(), false) {
+            Ok(()) => {
+                (address as *mut u8).copy_from_nonoverlapping(bytes.as_ptr(), bytes.len());
+                Ok(())
+            }
+
+            Err(problem) => Err(problem),
+        }
     }
 }
 
@@ -1251,7 +1362,7 @@ fn library_id(
 }
 
 /// `lib.bind(name, params, result)`: a Fire function that calls the C
-/// function `name`. `params` is a vec of type names, `result` a type name.
+/// function `name`. `params` is a vec of types and `result` a type.
 fn library_bind(
     ctx: &mut FireNativeFunctionCallContext,
     types: Types,
@@ -1268,24 +1379,24 @@ fn library_bind(
         Err(e) => return Err(e),
     };
 
-    let param_names = match arg_string_vec(ctx, name, 2) {
-        Ok(param_names) => param_names,
-        Err(e) => return Err(e),
+    let items = match arg_vec(ctx, name, 2) {
+        Ok(items) => items,
+        Err(_) => return Err(arg_error(ctx, name, 2, "a vec of types")),
     };
 
-    let result = match arg_ctype(ctx, name, 3) {
-        Ok(result) => result,
-        Err(e) => return Err(e),
-    };
+    let mut params = Vec::with_capacity(items.len());
 
-    let mut params = Vec::with_capacity(param_names.len());
-
-    for param_name in &param_names {
-        match CType::parse(param_name) {
-            Ok(ctype) => params.push(ctype),
+    for item in &items {
+        match param_type(ctx, types, item.value()) {
+            Ok(param) => params.push(param),
             Err(problem) => return Err(fail(format!("{name}() '{symbol}': {problem}"))),
         }
     }
+
+    let result = match arg_value_type(ctx, types, name, 3) {
+        Ok(result) => result,
+        Err(e) => return Err(e),
+    };
 
     let signature = match Signature::new(params, result) {
         Ok(signature) => signature,
@@ -1334,28 +1445,11 @@ fn call_bound(
         )));
     }
 
-    let mut args = Vec::with_capacity(ctx.args_len());
-
-    for index in 0..ctx.args_len() {
-        match cell_to_ffi(ctx, &arg(ctx, index)) {
-            Ok(value) => args.push(value),
-            Err(problem) => {
-                return Err(fail(format!(
-                    "{symbol}() argument {}: {problem}",
-                    index + 1
-                )));
-            }
-        }
-    }
-
     // SAFETY: `address` is the symbol `bind` found in a library that is
     // still open, and the program declared its signature. A wrong
     // declaration is the program's undefined behaviour (see the module
     // documentation).
-    match unsafe { signature.call(address as *const c_void, &args) } {
-        Ok(value) => Ok(ffi_to_cell(ctx, value)),
-        Err(problem) => Err(fail(format!("{symbol}() {problem}"))),
-    }
+    unsafe { signature.call(ctx, symbol, address as *const c_void) }
 }
 
 /// `lib.has(name)`: whether the library exports `name`.
@@ -1423,203 +1517,4 @@ fn library_close(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    use std::sync::atomic::{AtomicU32, Ordering};
-
-    extern "C" fn mixed(a: i32, b: f64, c: f32, d: u8) -> f64 {
-        f64::from(a) + b + f64::from(c) + f64::from(d)
-    }
-
-    extern "C" fn negate_i8(x: i8) -> i8 {
-        x.wrapping_neg()
-    }
-
-    extern "C" fn sum6(a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) -> u64 {
-        a + b * 10 + c * 100 + d * 1000 + e * 10_000 + f * 100_000
-    }
-
-    extern "C" fn half(x: f32) -> f32 {
-        x / 2.0
-    }
-
-    static CALLS: AtomicU32 = AtomicU32::new(0);
-
-    extern "C" fn bump() {
-        CALLS.fetch_add(1, Ordering::SeqCst);
-    }
-
-    extern "C" fn mixed6(a: f64, b: i64, c: f64, d: i64, e: f64, f: i64) -> f64 {
-        a + b as f64 * 2.0 + c * 3.0 + d as f64 * 4.0 + e * 5.0 + f as f64 * 6.0
-    }
-
-    extern "C" fn returns_dirty_i32() -> u64 {
-        // A 32-bit result with garbage in the high half.
-        0xdead_beef_ffff_fffe
-    }
-
-    extern "C" fn is_positive(x: i32) -> bool {
-        x > 0
-    }
-
-    fn signature(params: &[&str], result: &str) -> Signature {
-        let params = params.iter().map(|p| CType::parse(p).unwrap()).collect();
-
-        Signature::new(params, CType::parse(result).unwrap()).unwrap()
-    }
-
-    fn call(f: *const c_void, sig: &Signature, args: &[FfiValue]) -> Result<FfiValue, String> {
-        // SAFETY: every test function's signature matches the declared one.
-        unsafe { sig.call(f, args) }
-    }
-
-    #[test]
-    fn mixed_classes() {
-        let sig = signature(&["i32", "f64", "f32", "u8"], "f64");
-        let result = call(
-            mixed as *const c_void,
-            &sig,
-            &[
-                FfiValue::Int(-3),
-                FfiValue::F64(0.5),
-                FfiValue::F32(0.25),
-                FfiValue::Byte(10),
-            ],
-        );
-
-        assert_eq!(result, Ok(FfiValue::F64(7.75)));
-    }
-
-    #[test]
-    fn negative_i8() {
-        let sig = signature(&["i8"], "i8");
-
-        assert_eq!(
-            call(negate_i8 as *const c_void, &sig, &[FfiValue::Int(-100)]),
-            Ok(FfiValue::Int(100))
-        );
-        assert_eq!(
-            call(negate_i8 as *const c_void, &sig, &[FfiValue::Int(5)]),
-            Ok(FfiValue::Int(-5))
-        );
-    }
-
-    #[test]
-    fn six_u64() {
-        let sig = signature(&["u64", "u64", "u64", "u64", "u64", "u64"], "u64");
-        let args: Vec<FfiValue> = (1..=6).map(FfiValue::Uint).collect();
-
-        assert_eq!(
-            call(sum6 as *const c_void, &sig, &args),
-            Ok(FfiValue::Uint(654_321))
-        );
-    }
-
-    #[test]
-    fn six_mixed_int_and_double() {
-        let sig = signature(&["f64", "i64", "f64", "i64", "f64", "i64"], "f64");
-        let args = [
-            FfiValue::F64(1.0),
-            FfiValue::Int(1),
-            FfiValue::F64(1.0),
-            FfiValue::Int(1),
-            FfiValue::F64(1.0),
-            FfiValue::Int(1),
-        ];
-
-        assert_eq!(
-            call(mixed6 as *const c_void, &sig, &args),
-            Ok(FfiValue::F64(21.0))
-        );
-    }
-
-    #[test]
-    fn f32_in_and_out() {
-        let sig = signature(&["f32"], "f32");
-
-        assert_eq!(
-            call(half as *const c_void, &sig, &[FfiValue::F32(3.0)]),
-            Ok(FfiValue::F32(1.5))
-        );
-    }
-
-    #[test]
-    fn void_function() {
-        let sig = signature(&[], "void");
-        let before = CALLS.load(Ordering::SeqCst);
-
-        assert_eq!(call(bump as *const c_void, &sig, &[]), Ok(FfiValue::Nil));
-        assert_eq!(CALLS.load(Ordering::SeqCst), before + 1);
-    }
-
-    #[test]
-    fn results_are_cut_to_their_width() {
-        let sig = signature(&[], "i32");
-
-        assert_eq!(
-            call(returns_dirty_i32 as *const c_void, &sig, &[]),
-            Ok(FfiValue::Int(-2))
-        );
-
-        let sig = signature(&["i32"], "bool");
-
-        assert_eq!(
-            call(is_positive as *const c_void, &sig, &[FfiValue::Int(3)]),
-            Ok(FfiValue::Bool(true))
-        );
-    }
-
-    #[test]
-    fn argument_checks() {
-        let sig = signature(&["i8"], "i8");
-        let f = negate_i8 as *const c_void;
-
-        assert_eq!(
-            call(f, &sig, &[FfiValue::Int(300)]),
-            Err("argument 1: 300 is out of range for \"i8\" (-128 to 127)".to_string())
-        );
-        assert_eq!(
-            call(f, &sig, &[FfiValue::Uint(1)]),
-            Err("argument 1: expected int for \"i8\", got uint".to_string())
-        );
-        assert_eq!(
-            call(f, &sig, &[]),
-            Err("expected 1 argument, got 0".to_string())
-        );
-    }
-
-    #[test]
-    fn signature_limits() {
-        let seven = vec![CType::I32; 7];
-        assert!(Signature::new(seven, CType::Void).is_err());
-
-        let f32_five = vec![CType::F32, CType::I32, CType::I32, CType::I32, CType::I32];
-        assert!(Signature::new(f32_five, CType::Void).is_err());
-
-        assert!(Signature::new(vec![CType::Void], CType::Void).is_err());
-        assert!(CType::parse("int").is_err());
-    }
-
-    #[test]
-    fn memory_round_trip() {
-        let ptr = allocate(16).unwrap();
-
-        // SAFETY: the block has 16 bytes.
-        unsafe {
-            write_value(ptr, CType::I32, &FfiValue::Int(-7)).unwrap();
-            write_value(ptr + 4, CType::F32, &FfiValue::F32(1.5)).unwrap();
-            write_value(ptr + 8, CType::U16, &FfiValue::Uint(65_535)).unwrap();
-
-            assert_eq!(read_value(ptr, CType::I32), Ok(FfiValue::Int(-7)));
-            assert_eq!(read_value(ptr + 4, CType::F32), Ok(FfiValue::F32(1.5)));
-            assert_eq!(read_value(ptr + 8, CType::U16), Ok(FfiValue::Uint(65_535)));
-            assert_eq!(read_value(ptr + 12, CType::U32), Ok(FfiValue::Uint(0)));
-        }
-
-        let layout = ALLOCATIONS.with(|a| a.borrow_mut().remove(&ptr)).unwrap();
-
-        // SAFETY: `ptr` came from `allocate` with `layout`.
-        unsafe { alloc::dealloc(ptr as *mut u8, layout) };
-    }
-}
+mod tests;

@@ -1345,3 +1345,27 @@ fn a_repository_without_access_is_explained() {
     ]);
     assert!(!error.contains(hint), "{error}");
 }
+
+/// The files of a library are where it was installed.
+#[test]
+fn package_path_in_a_git_library() {
+    let world = World::new(
+        "git-package-path",
+        "lib = { git = \"github:ana/lib\", branch = \"main\" }",
+    );
+
+    world.commit(
+        "ana/lib",
+        &[
+            ("axol.toml", &manifest("lib", "")),
+            ("data/x.txt", "from the library"),
+            (
+                "src/mod.fire",
+                "import(\"fs\") as _fs;\nimport(\"package\") as _package;\nfunc get() { return _fs:read(_package:path(\"data/x.txt\")); }\n",
+            ),
+        ],
+    );
+
+    world.ok(&["install"]);
+    assert_eq!(world.ok(&["run"]), "from the library\n");
+}

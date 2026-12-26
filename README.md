@@ -27,7 +27,7 @@ projects, libraries, tests and editor support.
 
 ## Features
 
-- A standard library of 16 modules.
+- A standard library of 17 modules.
 - Projects, split into files and modules.
 - Libraries from git, with their exact commits kept in `axol.lock`.
 - `axol check` finds errors without running the program.
@@ -202,6 +202,7 @@ axol run examples/tour.fire
 | [`os`](docs/std/os.md) | platform, environment, current directory and program arguments |
 | [`process`](docs/std/process.md) | process id, exit, and running other programs |
 | [`path`](docs/std/path.md) | joining and splitting paths |
+| [`package`](docs/std/package.md) | the files that come with a project or a library |
 | [`fs`](docs/std/fs.md) | files and directories |
 | [`net`](docs/std/net.md) | addresses, TCP and UDP |
 | [`ffi`](docs/std/ffi.md) | calling C functions in dynamic libraries, which is unsafe by nature |
@@ -290,7 +291,7 @@ publishes nothing.
 
 ## Status
 
-Version 0.1.0, in development. The language and the standard library may still
+Version 0.1.1, in development. The language and the standard library may still
 change.
 
 Known limitation: a program in which every thread is in `threads:sleep` uses a

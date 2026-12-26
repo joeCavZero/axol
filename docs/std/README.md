@@ -36,6 +36,7 @@ functions.
 | [`os`](os.md)             | platform, environment, current directory, program arguments           |
 | [`process`](process.md)   | pid, exit, running programs and child processes                       |
 | [`path`](path.md)         | lexical path manipulation (no disk access)                            |
+| [`package`](package.md)   | the files that come with a project or a library                       |
 | [`fs`](fs.md)             | files, directories and the `fs:File` handle                           |
 | [`net`](net.md)           | addresses, TCP and UDP, with non-blocking `try_*` variants            |
 | [`ffi`](ffi.md)           | calling C functions in dynamic libraries (unsafe by nature)           |
@@ -49,6 +50,7 @@ Each feature lives in exactly one module:
 | environment variables, current directory, program arguments, platform  | `os`       |
 | process id, exiting, running other programs               | `process`             |
 | joining and splitting paths (no disk access)              | `path`                |
+| finding the files that come with a package                | `package`             |
 | reading and writing the disk                              | `fs`                  |
 | sleeping                                                  | `threads:sleep(ms)`   |
 | powers                                                    | the `**` operator     |

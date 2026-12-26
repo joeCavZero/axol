@@ -83,6 +83,40 @@ can't hold a password or token; `ssh://git@host/...` is fine.
 A `path` library is used where it is: nothing is copied, and its changes show
 up in the next run.
 
+## Files that come with a library
+
+A library can bring more than code: images, data or a native library for
+[`ffi`](std/ffi.md). Everything in its folder goes with it. A relative path starts
+at the current directory of the program, which is not the folder of the library,
+so find the files with [`package:path`](std/package.md). It starts at the folder of
+the library's `axol.toml`, wherever it was installed:
+
+```text
+sound/
+├── axol.toml
+├── native/
+│   ├── linux-x64/libsound.so
+│   ├── macos-arm64/libsound.dylib
+│   └── windows-x64/sound.dll
+└── src/mod.fire
+```
+
+```fire
+import("ffi") as _ffi;
+import("os") as _os;
+import("package") as _package;
+
+const _files = {
+    "linux x86_64" = "native/linux-x64/libsound.so",
+    "macos aarch64" = "native/macos-arm64/libsound.dylib",
+    "windows x86_64" = "native/windows-x64/sound.dll",
+};
+
+const _lib = _ffi:open(_package:path(_files[_os:name() .. " " .. _os:arch()]));
+```
+
+Commit those files: installing a library never builds or runs anything.
+
 ## Git libraries
 
 They are downloaded by the `git` program, which must be installed, to the

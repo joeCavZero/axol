@@ -472,3 +472,114 @@ fn an_error_inside_a_library_points_to_its_file() {
 
     assert!(error.contains(&expected), "{error}");
 }
+
+/// `package:path` of the file that did the `import`, wherever the program
+/// starts and whoever calls it.
+#[test]
+fn each_package_finds_its_own_files() {
+    let dir = workspace(
+        "lib-package-path",
+        &[
+            ("app/axol.toml", &manifest(LIB)),
+            (
+                "app/src/main.fire",
+                "import(\"io\") as io;\nimport(\"package\") as package;\nimport(\"/deep/er\") as deep;\nimport(\"@lib\") as lib;\nimport(\"os\") as os;\nfunc main() {\n    os:set_current_dir(\"..\");\n    io:println(package:path(\"a.txt\"));\n    io:println(deep:get());\n    io:println(lib:at_init);\n    io:println(lib:get());\n    io:println(lib:late());\n    io:println(lib:second());\n    const f = lib:function();\n    io:println(f(\"g\"));\n}\n",
+            ),
+            (
+                "app/src/deep/er/mod.fire",
+                "import(\"package\") as _package;\nfunc get() { return _package:path(\"./b//c.txt\"); }\n",
+            ),
+            (
+                "app/tests/files.fire",
+                "import(\"fs\") as fs;\nimport(\"package\") as package;\nfunc test_path() { if !fs:exists(package:path(\"tests/data.txt\")) { throw(\"no\"); } }\n",
+            ),
+            ("app/tests/data.txt", ""),
+            (
+                "lib/axol.toml",
+                &manifest("second = { path = \"vendor/second\" }"),
+            ),
+            (
+                "lib/src/mod.fire",
+                "import(\"package\") as _package;\nimport(\"@second\") as _second;\nconst at_init = _package:path(\"d\");\nfunc get() { return _package:path(\"native/e.so\"); }\nfunc late() { return import(\"package\"):path(\"f\"); }\nfunc second() { return _second:get(); }\nfunc function() { return _package:path; }\n",
+            ),
+            ("lib/vendor/second/axol.toml", &manifest("")),
+            (
+                "lib/vendor/second/src/mod.fire",
+                "import(\"package\") as _package;\nfunc get() { return _package:path(\"h\"); }\n",
+            ),
+        ],
+    );
+
+    let expected: Vec<String> = [
+        "app/a.txt",
+        "app/b/c.txt",
+        "lib/d",
+        "lib/native/e.so",
+        "lib/f",
+        "lib/vendor/second/h",
+        "lib/g",
+    ]
+    .iter()
+    .map(|path| shown(&dir, path) + "\n")
+    .collect();
+
+    // The program also leaves the folder it was started in.
+    for cwd in ["app", "app/src/deep"] {
+        let output = run_project_in(&dir.join(cwd), &[]);
+
+        assert_clean_success(&output);
+        assert_eq!(stdout(&output), expected.concat(), "{cwd}");
+    }
+
+    // A test is a file of the project too.
+    let output = run_axol(&["test"], &dir.join("app/src/deep"));
+
+    assert_clean_success(&output);
+    assert_stdout_contains(&output, "1 passed");
+}
+
+#[test]
+fn package_path_errors() {
+    let dir = workspace(
+        "lib-package-errors",
+        &[
+            ("app/axol.toml", &manifest("")),
+            (
+                "app/src/main.fire",
+                "import(\"io\") as io;\nimport(\"os\") as os;\nimport(\"package\") as package;\nfunc main() { package:path(os:args()[0]); }\n",
+            ),
+        ],
+    );
+
+    for (path, expected) in [
+        ("", "package:path() got an empty path"),
+        ("/etc", "package:path() '/etc' is absolute"),
+        (
+            "a/../../b",
+            "package:path() '..' is not allowed: 'a/../../b'",
+        ),
+    ] {
+        let output = run_project_in(&dir.join("app"), &["--", path]);
+
+        assert_failure(&output);
+        assert_stderr_contains(&output, expected);
+    }
+
+    // A file without a project can import the module, and no more.
+    let source = |call: &str| {
+        format!(
+            "import(\"io\") as io;\nimport(\"package\") as package;\nfunc main() {{ io:println(\"here\"); {call} }}\n"
+        )
+    };
+
+    let output = run_source("package-no-project", &source(""));
+    assert_clean_success(&output);
+
+    let output = run_source("package-no-project-call", &source("package:path(\"a\");"));
+    assert_failure(&output);
+    assert_eq!(stdout(&output), "here\n");
+    assert_stderr_contains(
+        &output,
+        "package:path() needs a project: create one with axol new",
+    );
+}

@@ -21,7 +21,7 @@ pub fn setup(
 ) -> Result<AxolStandardRegistry, FireError> {
     let mut registry = HashMap::new();
 
-    let modules: [(&str, AxolModuleSetup); 14] = [
+    let modules: [(&str, AxolModuleSetup); 15] = [
         ("io", io::setup),
         ("threads", thread::setup),
         ("math", math::setup),
@@ -29,6 +29,7 @@ pub fn setup(
         ("random", random::setup),
         ("time", time::setup),
         ("path", path::setup),
+        (package::NAME, package::setup),
         ("fs", fs::setup),
         ("net", net::setup),
         ("ffi", ffi::setup),

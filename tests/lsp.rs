@@ -2051,6 +2051,7 @@ fn completes_imports() {
         "math",
         "net",
         "os",
+        "package",
         "path",
         "process",
         "random",

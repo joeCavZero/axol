@@ -13,6 +13,7 @@ pub mod methods;
 pub mod net;
 pub mod operations;
 pub mod os;
+pub mod package;
 pub mod path;
 pub mod process;
 pub mod random;

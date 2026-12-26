@@ -2,7 +2,7 @@ import("io") as io;
 import("ffi") as ffi;
 import("os") as os;
 
-// The C math library of each system.
+// A C library of each system with the functions used here.
 func libm_path() {
     const name = os:name();
 
@@ -16,6 +16,15 @@ func libm_path() {
 
     return "libm.so.6";
 }
+
+type Score { var __type = Score; var id: int; var value: f64; }
+type Quotient { var __type = Quotient; var quot: int; var rem: int; }
+
+// struct { int32_t id; double value; }
+const score = ffi:struct(Score, [["id", "i32"], ["value", "f64"]]);
+
+// div_t, of the C library
+const quotient = ffi:struct(Quotient, [["quot", "i32"], ["rem", "i32"]]);
 
 func main() {
     const libm = ffi:open(libm_path());
@@ -32,13 +41,22 @@ func main() {
     io:println("sqrtf(16) =", sqrtf(16.0));
     io:println("has cbrt:", libm.has("cbrt"), "has no_such_function:", libm.has("no_such_function"));
 
-    // A C struct { int32_t id; double score; } built by hand: the double is
-    // aligned to 8 bytes, so it starts at offset 8.
-    const point = ffi:alloc(16);
-    ffi:write(point, "i32", 7);
-    ffi:write(point, "f64", 0.5f64, 8);
-    io:println("struct:", ffi:read(point, "i32"), ffi:read(point, "f64", 8));
-    ffi:free(point);
+    // A function that returns a struct gives an object.
+    const div = libm.bind("div", ["i32", "i32"], quotient);
+    const q = div(17, 5);
+    io:println("div(17, 5) =", q.quot, "and", q.rem, q is Quotient);
+
+    // The double is aligned to 8 bytes, so it starts at offset 8.
+    const p = ffi:alloc(score.size());
+    ffi:write(p, score, Score:{id = 7, value = 0.5f64});
+    io:println("struct:", score.size(), score.offset("value"), ffi:read(p, "f64", 8));
+
+    // C gets a pointer to a copy of the object, and changes the object.
+    const memcpy = libm.bind("memcpy", [score.by_ref(), "ptr", "usize"], "ptr");
+    const other = Score:{id = 0, value = 0.0f64};
+    memcpy(other, p, 16u);
+    io:println("by_ref:", other.id, other.value);
+    ffi:free(p);
 
     libm.close();
 }

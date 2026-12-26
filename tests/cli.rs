@@ -1395,7 +1395,10 @@ fn version_prints_axol_version() {
         let output = run_axol(&[arg], &manifest_dir());
 
         assert_clean_success(&output);
-        assert_eq!(stdout(&output), "Axol 0.1.0\n");
+        assert_eq!(
+            stdout(&output),
+            concat!("Axol ", env!("CARGO_PKG_VERSION"), "\n")
+        );
     }
 }
 
