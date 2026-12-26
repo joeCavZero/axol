@@ -3,8 +3,9 @@
 //! tell the user.
 
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::Path;
 
+use crate::bundle::AxolBundle;
 use crate::libraries::edit::{add_dependency, remove_dependency};
 use crate::libraries::git::AxolRemoteRefs;
 use crate::libraries::install::{AxolChanges, AxolInstaller, AxolManifestEdit, write_manifest};
@@ -12,7 +13,7 @@ use crate::libraries::origin::{AxolOrigin, fetch_url};
 use crate::project::{
     AxolDependency, AxolDependencySource, AxolGitReference, AxolPackage, AxolProject,
     AxolSourceFields, MANIFEST, MODULE_FILE, check_git_url, find_project, is_dependency_name,
-    load_project, parse_manifest,
+    library_file, load_project, parse_manifest, relative_path,
 };
 
 /// What `axol add` adds.
@@ -142,7 +143,7 @@ pub fn add(cwd: &Path, request: &AxolAddRequest) -> Result<AxolReport, String> {
         None => git_library(&mut installer, request),
     };
 
-    let (source, files) = match found {
+    let (source, own_name) = match found {
         Ok(found) => found,
         Err(problem) => return Err(problem),
     };
@@ -150,8 +151,8 @@ pub fn add(cwd: &Path, request: &AxolAddRequest) -> Result<AxolReport, String> {
     let name = match &request.name {
         Some(name) => name.clone(),
 
-        None => match library_name(&files, &project) {
-            Ok(name) => name,
+        None => match check_new_name(&own_name, &project) {
+            Ok(()) => own_name,
             Err(problem) => return Err(problem),
         },
     };
@@ -280,25 +281,12 @@ fn check_new_name(name: &str, project: &AxolProject) -> Result<(), String> {
     Ok(())
 }
 
-/// The name the library in `dir` gives itself.
-fn library_name(dir: &Path, project: &AxolProject) -> Result<String, String> {
-    match load_project(dir) {
-        Ok(library) => {
-            let name = library.manifest.name;
-
-            check_new_name(&name, project).map(|()| name)
-        }
-
-        Err(problem) => Err(problem),
-    }
-}
-
 /// Downloads the library of `axol add --git`. Returns its source, with a
-/// version or branch if none was asked for, and the folder of its files.
+/// version or branch if none was asked for, and the name it gives itself.
 fn git_library(
     installer: &mut AxolInstaller,
     request: &AxolAddRequest,
-) -> Result<(AxolDependencySource, PathBuf), String> {
+) -> Result<(AxolDependencySource, String), String> {
     let mut fields = request.source.clone();
 
     if let Some(url) = &fields.git
@@ -337,8 +325,9 @@ fn git_library(
 
     match origin.and_then(|origin| installer.library(name, &origin)) {
         Ok(Some((_, folder))) => {
-            let files = installer.files(&folder);
-            Ok((source, files))
+            let library = load_project(&installer.files(&folder));
+
+            library.map(|library| (source, library.manifest.name))
         }
 
         Ok(None) => Err(format!("library '{name}' is not installed")),
@@ -347,72 +336,85 @@ fn git_library(
 }
 
 /// Checks the library of `axol add --path`. Returns its source, relative to
-/// `project_dir` (canonical), and its folder.
+/// `project_dir` (canonical), and the name it gives itself.
 fn path_library(
     cwd: &Path,
     project_dir: &Path,
     fields: &AxolSourceFields,
-) -> Result<(AxolDependencySource, PathBuf), String> {
+) -> Result<(AxolDependencySource, String), String> {
     let typed = match fields.clone().into_source() {
         Ok(AxolDependencySource::Path(path)) => path,
         Ok(AxolDependencySource::Git { .. }) => return Err("expected a path".to_string()),
         Err(problem) => return Err(problem),
     };
 
-    let dir = match crate::project::canonicalize(cwd.join(&typed)) {
-        Ok(dir) => dir,
+    let path = match crate::project::canonicalize(cwd.join(&typed)) {
+        Ok(path) => path,
         Err(e) => return Err(format!("failed to open '{typed}': {e}")),
     };
 
-    if !dir.join(MANIFEST).is_file() {
-        return Err(format!("no {MANIFEST} in '{}'", dir.to_string_lossy()));
-    }
+    let checked = match library_file(&cwd.join(&typed)) {
+        Some(Ok(file)) => check_file(&file),
+        Some(Err(problem)) => Err(problem),
+        None => check_folder(&path),
+    };
 
-    let root = match load_project(&dir).and_then(|library| AxolPackage::new(&library)) {
-        Ok(package) => package.root,
+    let name = match checked {
+        Ok(name) => name,
         Err(problem) => return Err(problem),
     };
 
-    if !root.join(MODULE_FILE).is_file() {
-        return Err(format!(
-            "the library exports nothing: no {MODULE_FILE} in '{}'",
-            root.to_string_lossy()
-        ));
-    }
-
-    match relative_path(project_dir, &dir) {
-        Some(path) => Ok((AxolDependencySource::Path(path), dir)),
+    match relative_path(project_dir, &path) {
+        Some(path) => Ok((AxolDependencySource::Path(path), name)),
         None => Err(format!(
             "'{}' can't be written relative to '{}'",
-            dir.to_string_lossy(),
+            path.to_string_lossy(),
             project_dir.to_string_lossy()
         )),
     }
 }
 
-/// The path from one folder to another, both canonical, with `/`.
-fn relative_path(from: &Path, to: &Path) -> Option<String> {
-    let from: Vec<Component> = from.components().collect();
-    let to: Vec<Component> = to.components().collect();
-
-    let common = from.iter().zip(&to).take_while(|(a, b)| a == b).count();
-
-    // Different drives.
-    if common == 0 {
-        return None;
+/// Whether the folder `dir` is a library. Returns its name.
+fn check_folder(dir: &Path) -> Result<String, String> {
+    if !dir.join(MANIFEST).is_file() {
+        return Err(format!("no {MANIFEST} in '{}'", dir.to_string_lossy()));
     }
 
-    let mut parts = vec![".."; from.len() - common];
+    let library = match load_project(dir) {
+        Ok(library) => library,
+        Err(problem) => return Err(problem),
+    };
 
-    for component in &to[common..] {
-        parts.push(component.as_os_str().to_str()?);
+    match AxolPackage::new(&library) {
+        Ok(package) if package.root.join(MODULE_FILE).is_file() => Ok(library.manifest.name),
+        Ok(package) => Err(exports_nothing(&package)),
+        Err(problem) => Err(problem),
     }
+}
 
-    if parts.is_empty() {
-        parts.push(".");
+/// Whether the `.axol` `file` is a library. Returns the name it was built with.
+fn check_file(file: &Path) -> Result<String, String> {
+    let bundle = match AxolBundle::open_library(file) {
+        Ok(bundle) => bundle,
+        Err(problem) => return Err(problem),
+    };
+
+    let package = bundle.package(0);
+
+    match bundle.described(&package) {
+        Some(described) if bundle.is_file(&package.root.join(MODULE_FILE)) => {
+            Ok(described.name.clone())
+        }
+
+        _ => Err(exports_nothing(&package)),
     }
+}
 
-    Some(parts.join("/"))
+fn exports_nothing(package: &AxolPackage) -> String {
+    format!(
+        "the library exports nothing: no {MODULE_FILE} in '{}'",
+        package.root.to_string_lossy()
+    )
 }
 
 fn describe(changes: &AxolChanges) -> String {
@@ -429,27 +431,5 @@ fn describe(changes: &AxolChanges) -> String {
             count(installed),
             count(removed)
         ),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn relative_paths() {
-        let cases = [
-            ("/a/b", "/a/c", "../c"),
-            ("/a/b", "/a/b/c/d", "c/d"),
-            ("/a/b/c", "/x", "../../../x"),
-            ("/a", "/a", "."),
-        ];
-
-        for (from, to, expected) in cases {
-            assert_eq!(
-                relative_path(Path::new(from), Path::new(to)).as_deref(),
-                Some(expected)
-            );
-        }
     }
 }

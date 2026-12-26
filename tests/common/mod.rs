@@ -4,6 +4,7 @@
 #![allow(dead_code)]
 
 pub mod editor;
+pub mod world;
 
 use std::fs;
 use std::io::Write;

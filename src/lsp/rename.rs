@@ -5,7 +5,7 @@
 //! That is instead of a rule for each way that two names can clash.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -18,6 +18,7 @@ use super::position::{AxolLspPosition, AxolLspRange, fire_position, is_inside};
 use super::references::{AxolDeclared, AxolUse, AxolUses, Key, key, members_named};
 use super::resolve::{AxolFile, AxolMeaning, AxolWorkspace};
 use super::std_files::is_std_file;
+use crate::bundle::AXOL_EXTENSION;
 
 /// Names that mean something by themselves, without being reserved words.
 const SPECIAL: [&str; 3] = ["each", "in", "import"];
@@ -177,6 +178,21 @@ fn check_owner(
 
     if file.is_std || is_std_file(&file.path) {
         return Err(format!("'{name}' is part of Axol"));
+    }
+
+    if file.is_outline {
+        let library = file
+            .path
+            .ancestors()
+            .find(|path| path.extension().is_some_and(|e| e == AXOL_EXTENSION))
+            .and_then(Path::file_name)
+            .map_or("a library".to_string(), |name| {
+                format!("the library '{}'", name.to_string_lossy())
+            });
+
+        return Err(format!(
+            "'{name}' is declared in {library}, whose code is not here"
+        ));
     }
 
     if is_downloaded(&file.path) {
@@ -387,7 +403,9 @@ fn check_meanings(
                 // The other declaration, or else what now leads to this one.
                 (true, Some(AxolMeaning::Symbol(other, symbol)), _)
                 | (false, _, Some(AxolMeaning::Symbol(other, symbol)))
-                    if !other.is_std && !keys.contains(&key(other, *symbol)) =>
+                    if !other.is_std
+                        && !other.is_outline
+                        && !keys.contains(&key(other, *symbol)) =>
                 {
                     exists(workspace, new, other, other.index.symbols[*symbol].token)
                 }

@@ -1,0 +1,84 @@
+//! A rich library.
+//!
+//! With two paragraphs.
+
+// ordinary_comment
+import("/shapes") as shapes;
+import("@util") as _util;
+import("package") as _package;
+import("fs") as _fs;
+import("strings") as _strings;
+
+/* block_comment */
+_util:Counter as Counter;
+_util:text as util_text;
+shapes:area as const area;
+
+/// How many.
+const size = 3;
+const computed = size * 1234567;
+const long = "a text that is much longer than what fits in a line with its name, by far";
+const origin = Point(0, 0);
+const names: vec[string] = ["secret_item"];
+var state = 7;
+var changing = 1;
+var maybe = nil;
+var unknown_one = _hidden(1);
+const _private_const = "private_value";
+var _private_var = 5;
+const shown_private = _private_const;
+
+func _hidden(a) { return a; }
+
+/// Documented private.
+func _renamed(a: int, b...) { return a + 1; }
+_renamed as renamed;
+
+type _Base {
+    var id = 0;
+    /// The id.
+    func get_id(self) { return self.id; }
+}
+
+type _Unused { var unused_field; }
+
+/// A point.
+type Point: _Base {
+    /// Across.
+    var x: int = 0;
+    var y = 1;
+    var label = "a" .. "b";
+    var _cache = nil;
+
+    func __new(x, y) { return Point:{x = x, y = y}; }
+    func __add(self, other) { return Point(self.x + other.x, self.y + other.y); }
+    func __string(self) { var body_text = "("; return body_text .. _strings:from(self.x) .. ", " .. _strings:from(self.y) .. ")"; }
+    /// Moves it.
+    func move(
+        self,
+        dx: int,   // inside_header
+        dy: int
+    ) { self.x += dx; self.y += dy; return self; }
+}
+
+type _Result { var ok = true; }
+func result() { return _Result:{ok = true}; }
+
+mod geo {
+    /// Pi, more or less.
+    const pi = 3.14;
+    var last = nil;
+    func twice(n: int) { return n * 2; }
+    type Inner { var deep = 1; }
+}
+
+const lambda = func(a, b) { return a; };
+
+oper plus(a, b) { return a + b; }
+
+func change() { changing = "text"; maybe = Point(1, 2); geo:extra = 1; state += 1; return state; }
+func none() { return nil; }
+func points() { return [Point(1, 2)]; }
+func own_file() { return _fs:read(_package:path("data/r.txt")); }
+func fail() { return _util:fail("no"); }
+func handle() { return _fs:open("x", "read"); }

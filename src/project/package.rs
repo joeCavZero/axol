@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use super::dependency::{AxolDependency, AxolDependencySource};
-use crate::bundle::AxolBundle;
+use crate::bundle::index::AxolModuleOutline;
+use crate::bundle::{AXOL_EXTENSION, AxolBundle};
 use crate::libraries::{AxolLibraries, AxolOrigin};
 
 use super::project::{AxolProject, MANIFEST, MODULE_FILE, load_project};
@@ -87,7 +88,7 @@ impl AxolPackage {
 
     /// Whether `file` (canonical) is one of this package's own.
     pub fn check_owner(&self, file: &Path, storage: &AxolStorage) -> Result<(), String> {
-        if !file.starts_with(&self.dir) {
+        if !file.starts_with(&self.dir) || !storage.owns(self, file) {
             return Err(format!(
                 "'{}' is outside the project folder '{}'",
                 file.to_string_lossy(),
@@ -116,6 +117,21 @@ impl AxolPackage {
     }
 }
 
+/// The `.axol` file that the `path` of a dependency leads to, canonical, or why
+/// there is none. `None` if it is about a folder, whatever its name is.
+pub fn library_file(path: &Path) -> Option<Result<PathBuf, String>> {
+    let is_named = |path: &Path| path.extension().is_some_and(|e| e == AXOL_EXTENSION);
+
+    match crate::project::canonicalize(path) {
+        Ok(file) if file.is_file() && (is_named(path) || is_named(&file)) => Some(Ok(file)),
+        Ok(_) => None,
+
+        Err(e) => {
+            is_named(path).then(|| Err(format!("failed to open '{}': {e}", path.to_string_lossy())))
+        }
+    }
+}
+
 /// The packages of a run, by canonical folder: a library reached by two
 /// paths is one package.
 #[derive(Debug, Default)]
@@ -125,6 +141,12 @@ pub struct AxolPackages {
     /// The git libraries of the main project, which every package uses.
     installed: Option<AxolLibraries>,
 
+    /// The libraries that are a `.axol`, by the canonical path of the file,
+    /// which is also the folder of its package. Each one is opened once.
+    bundles: RefCell<HashMap<PathBuf, Rc<AxolBundle>>>,
+
+    /// Where the packages that are not in `bundles` are: all on disk, or all in
+    /// the `.axol` that is running.
     storage: AxolStorage,
 }
 
@@ -139,7 +161,7 @@ impl AxolPackages {
         Self {
             loaded: RefCell::default(),
             installed: Some(AxolLibraries::new(dir)),
-            storage: AxolStorage::Disk,
+            ..Self::default()
         }
     }
 
@@ -151,8 +173,59 @@ impl AxolPackages {
         }
     }
 
-    pub fn storage(&self) -> &AxolStorage {
-        &self.storage
+    /// Where the files of `package` are.
+    pub fn storage_of(&self, package: &AxolPackage) -> AxolStorage {
+        let bundles = self.bundles.borrow();
+
+        package
+            .dir
+            .ancestors()
+            .filter(|_| !bundles.is_empty())
+            .find_map(|dir| bundles.get(dir))
+            .map_or_else(
+                || self.storage.clone(),
+                |bundle| AxolStorage::Bundle(bundle.clone()),
+            )
+    }
+
+    /// The libraries of `package`, each one by the name it gives it.
+    pub fn libraries(
+        &self,
+        package: &AxolPackage,
+    ) -> Result<Vec<(String, Rc<AxolPackage>)>, String> {
+        if let AxolStorage::Bundle(bundle) = self.storage_of(package) {
+            return Ok(bundle.dependencies(package));
+        }
+
+        let mut found = Vec::new();
+
+        for dependency in &package.dependencies {
+            match self.library(&dependency.name, package) {
+                Ok((library, _)) => found.push((dependency.name.clone(), library)),
+                Err(problem) => return Err(problem),
+            }
+        }
+
+        Ok(found)
+    }
+
+    /// The outline of the module in `path`, if it is of a library that is a
+    /// `.axol` and was already opened.
+    pub fn outline(&self, path: &Path) -> Option<AxolModuleOutline> {
+        let bundles = self.bundles.borrow();
+
+        path.ancestors()
+            .filter(|_| !bundles.is_empty())
+            .find_map(|dir| bundles.get(dir))
+            .and_then(|bundle| bundle.outline(path))
+            .cloned()
+    }
+
+    /// Deletes the files that `package:path` took out of the libraries.
+    pub fn remove_extracted(&self) {
+        for bundle in self.bundles.borrow().values() {
+            bundle.remove_extracted();
+        }
     }
 
     pub fn insert(&self, package: AxolPackage) -> Rc<AxolPackage> {
@@ -172,7 +245,7 @@ impl AxolPackages {
         name: &str,
         importer: &AxolPackage,
     ) -> Result<(Rc<AxolPackage>, PathBuf), String> {
-        let found = match &self.storage {
+        let found = match self.storage_of(importer) {
             AxolStorage::Disk => importer
                 .dependencies
                 .iter()
@@ -195,15 +268,16 @@ impl AxolPackages {
         };
 
         let module = package.root.join(MODULE_FILE);
+        let storage = self.storage_of(&package);
 
-        if !self.storage.is_file(&module) {
+        if !storage.is_file(&module) {
             return Err(format!(
                 "library '{name}' exports nothing: no {MODULE_FILE} in '{}'",
                 package.root.to_string_lossy()
             ));
         }
 
-        match package.importable(&module, &self.storage) {
+        match package.importable(&module, &storage) {
             Ok(module) => Ok((package, module)),
             Err(problem) => Err(format!("library '{name}': {problem}")),
         }
@@ -240,7 +314,33 @@ impl AxolPackages {
                 self.open(name, &dir)
             }
 
-            AxolDependencySource::Path(path) => self.open(name, &importer.dir.join(path)),
+            AxolDependencySource::Path(path) => {
+                let path = importer.dir.join(path);
+
+                match library_file(&path) {
+                    Some(Ok(file)) => self.open_file(name, file),
+                    Some(Err(problem)) => Err(format!("library '{name}' not found: {problem}")),
+                    None => self.open(name, &path),
+                }
+            }
+        }
+    }
+
+    /// The package that the `.axol` in `file` (canonical) is, opened once.
+    pub fn open_file(&self, name: &str, file: PathBuf) -> Result<Rc<AxolPackage>, String> {
+        if let Some(bundle) = self.bundles.borrow().get(&file) {
+            return Ok(bundle.package(0));
+        }
+
+        match AxolBundle::open_library(&file) {
+            Ok(bundle) => {
+                let package = bundle.package(0);
+
+                self.bundles.borrow_mut().insert(file, bundle);
+                Ok(package)
+            }
+
+            Err(problem) => Err(format!("library '{name}': {problem}")),
         }
     }
 

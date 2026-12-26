@@ -30,8 +30,8 @@
 //! Each file is loaded once (cached while it is unchanged on disk); a cyclic
 //! import gets the module as it is while its init still runs.
 //!
-//! In a `.axol` the rules are the same, but the files are looked for there:
-//! see `AxolStorage`.
+//! In a `.axol`, a program or a library that a project uses, the rules are the
+//! same, but the files are looked for there: see `AxolStorage`.
 
 use std::{
     cell::RefCell,
@@ -143,7 +143,7 @@ fn import(
             let files = importer
                 .package
                 .clone()
-                .map(|package| (package, imports.packages.storage().clone()));
+                .map(|package| (package.clone(), imports.packages.storage_of(&package)));
 
             let unit = package::unit_for(ctx.env_mut(), files);
             let module_ptr = unit.create_module_heap(ctx.env_mut());
@@ -228,7 +228,9 @@ fn load_module(
     imports: &Rc<AxolImports>,
     importer: AxolImporter,
 ) -> Result<FireUnit, FireError> {
-    if let AxolStorage::Bundle(bundle) = imports.packages.storage() {
+    if let Some(package) = &importer.package
+        && let AxolStorage::Bundle(bundle) = imports.packages.storage_of(package)
+    {
         return bundle.load(fire, imports, importer);
     }
 
@@ -304,7 +306,7 @@ pub fn resolve_import(
         };
     }
 
-    match resolve_file(rest, &importer.file, package, packages.storage()) {
+    match resolve_file(rest, &importer.file, package, &packages.storage_of(package)) {
         Ok(file) => Ok(AxolImportTarget::Local {
             file,
             package: package.clone(),
@@ -432,8 +434,13 @@ pub fn exported_module(env: &mut FireEnv, unit: &FireUnit) -> FireHeapPtr {
 }
 
 /// Records a file whose init is about to run (`loaded: false`) or has run.
-fn cache_unit(imports: &AxolImports, path: &Path, unit: &FireUnit, loaded: bool) {
-    let modified = imports.packages.storage().modified(path);
+fn cache_unit(
+    imports: &AxolImports,
+    path: &Path,
+    modified: Option<SystemTime>,
+    unit: &FireUnit,
+    loaded: bool,
+) {
     let unit = unit.clone();
 
     let entry = if loaded {
@@ -454,7 +461,8 @@ fn import_local_module(
     package: Rc<AxolPackage>,
     imports: &Rc<AxolImports>,
 ) -> Result<FireBindedCell, FireError> {
-    let modified = imports.packages.storage().modified(path);
+    let storage = imports.packages.storage_of(&package);
+    let modified = storage.modified(path);
 
     let cached_unit = match imports.cache.borrow().get(path) {
         Some(AxolImportCacheEntry::Loaded {
@@ -488,7 +496,7 @@ fn import_local_module(
         Err(e) => return Err(e),
     };
 
-    cache_unit(imports, path, &imported_unit, false);
+    cache_unit(imports, path, storage.modified(path), &imported_unit, false);
 
     let init_result = run_module_init(ctx.env_mut(), init, &imported_unit);
 
@@ -502,7 +510,7 @@ fn import_local_module(
         }
     }
 
-    cache_unit(imports, path, &imported_unit, true);
+    cache_unit(imports, path, storage.modified(path), &imported_unit, true);
 
     let module_ptr = exported_module(ctx.env_mut(), &imported_unit);
 

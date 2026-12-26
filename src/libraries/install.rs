@@ -5,13 +5,16 @@ use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::bundle::AxolBundle;
 use crate::libraries::edit::write_file;
 use crate::libraries::git;
 use crate::libraries::lock::{AxolLock, LOCK};
 use crate::libraries::origin::{AxolOrigin, short_commit};
 use crate::libraries::store::{AxolStaged, AxolStore, check_library};
 use crate::libraries::update::AxolUpdate;
-use crate::project::{AxolDependency, AxolDependencySource, AxolManifest, MANIFEST, load_project};
+use crate::project::{
+    AxolDependency, AxolDependencySource, AxolManifest, MANIFEST, library_file, load_project,
+};
 
 pub struct AxolInstaller {
     /// The project's folder, canonical.
@@ -263,6 +266,23 @@ impl AxolInstaller {
                 let library = match source {
                     AxolDependencySource::Path(path) => {
                         let path = dir.join(path);
+
+                        // It has all that it needs: nothing to follow.
+                        match library_file(&path) {
+                            Some(Ok(file)) => match AxolBundle::open_library(&file) {
+                                Ok(_) => continue,
+                                Err(problem) => {
+                                    return Err(format!("library '{name}': {problem}"));
+                                }
+                            },
+
+                            Some(Err(problem)) => {
+                                return Err(format!("library '{name}' not found: {problem}"));
+                            }
+
+                            None => {}
+                        }
+
                         let path = crate::project::canonicalize(&path).unwrap_or(path);
 
                         if !path.join(MANIFEST).is_file() {

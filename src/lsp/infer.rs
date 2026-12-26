@@ -410,33 +410,66 @@ pub(super) fn value_at(
     }
 }
 
-/// `found` as the file of the request would write it at the token `at`.
-pub fn type_text(workspace: &AxolWorkspace, at: usize, found: &AxolType) -> String {
+/// `found` as `file` would write it at the token `at`. A type that it has no name
+/// for is there by its own.
+pub fn type_text(
+    workspace: &AxolWorkspace,
+    file: &Rc<AxolFile>,
+    at: usize,
+    found: &AxolType,
+) -> String {
+    text_and_unnamed(workspace, file, at, found).0
+}
+
+/// `type_text`, if `file` has a name for every type.
+pub(super) fn written_type(
+    workspace: &AxolWorkspace,
+    file: &Rc<AxolFile>,
+    at: usize,
+    found: &AxolType,
+) -> Option<String> {
+    match text_and_unnamed(workspace, file, at, found) {
+        (text, false) => Some(text),
+        (_, true) => None,
+    }
+}
+
+fn text_and_unnamed(
+    workspace: &AxolWorkspace,
+    file: &Rc<AxolFile>,
+    at: usize,
+    found: &AxolType,
+) -> (String, bool) {
     let mut wanted = Vec::new();
     found.objects(&mut wanted);
 
     let names = if wanted.is_empty() {
         HashMap::new()
     } else {
-        workspace.for_limit(MAX_STEPS, || type_names(workspace, at, &wanted))
+        workspace.for_limit(MAX_STEPS, || type_names(workspace, file, at, &wanted))
     };
 
-    found.text(&|file, symbol| {
-        names
-            .get(&(file.path.clone(), symbol))
-            .cloned()
-            .unwrap_or_else(|| file.index.symbols[symbol].name.clone())
-    })
+    let name = |file: &Rc<AxolFile>, symbol| names.get(&(file.path.clone(), symbol)).cloned();
+
+    let text = found.text(&|file, symbol| {
+        name(file, symbol).unwrap_or_else(|| file.index.symbols[symbol].name.clone())
+    });
+
+    let is_unnamed = wanted
+        .iter()
+        .any(|(file, symbol)| name(file, *symbol).is_none());
+
+    (text, is_unnamed)
 }
 
-/// The shortest way to write each of these types at the token `at`: `Point`,
+/// The shortest way to write each of these types at the token `at` of `file`: `Point`,
 /// `geo:Point`. Those with none are not there.
 fn type_names(
     workspace: &AxolWorkspace,
+    file: &Rc<AxolFile>,
     at: usize,
     wanted: &[(Rc<AxolFile>, usize)],
 ) -> HashMap<(PathBuf, usize), String> {
-    let file = &workspace.file;
     let mut names = HashMap::new();
 
     let visible = file.index.visible(at).into_iter();
@@ -690,7 +723,15 @@ impl Inference<'_> {
             return self.hint(file, hint);
         }
 
-        if is_repeated(index, symbol) {
+        // A contour says it when it is known.
+        let is_unsaid = file.is_outline
+            && matches!(declared.given, AxolGiven::Nothing)
+            && matches!(
+                declared.kind,
+                AxolSymbolKind::Var | AxolSymbolKind::Const | AxolSymbolKind::Field
+            );
+
+        if is_unsaid || is_repeated(index, symbol) {
             return Guess::Unknown;
         }
 
@@ -864,7 +905,8 @@ impl Inference<'_> {
         }
 
         match index.body(symbol) {
-            Some(open) if !file.is_std => self.returned_by(file, open),
+            // They have nothing inside.
+            Some(open) if !file.is_std && !file.is_outline => self.returned_by(file, open),
             _ => Guess::Unknown,
         }
     }

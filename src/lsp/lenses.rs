@@ -46,7 +46,11 @@ pub fn lenses(documents: &[(String, Arc<String>)], uri: &str) -> Vec<AxolLens> {
         return Vec::new();
     };
 
-    if workspace.problem.is_some() || file.is_std || super::analyze::is_downloaded(&file.path) {
+    if workspace.problem.is_some()
+        || file.is_std
+        || file.is_outline
+        || super::analyze::is_downloaded(&file.path)
+    {
         return Vec::new();
     }
 

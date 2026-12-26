@@ -3,6 +3,7 @@
 //! ```toml
 //! vec2 = { git = "github:joeCavZero/vec2", version = "v1.0.0" }
 //! util = { path = "../util" }
+//! draw = { path = "libs/draw.axol" }
 //! ```
 
 use super::project::{quote, take_string};
@@ -17,7 +18,7 @@ pub struct AxolDependency {
 /// Where a library comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AxolDependencySource {
-    /// A folder, relative to the one of the `axol.toml` that declares it.
+    /// A folder or a `.axol` file, relative to the folder of the `axol.toml` that declares it.
     Path(String),
 
     /// A git repository: `github:owner/repo`, `https://...` or `ssh://...`.
@@ -109,7 +110,7 @@ fn parse_fields(text: &str) -> Result<Vec<(&str, String)>, String> {
 
         None => {
             return Err(
-                "expected '{ field = \"value\", ... }' (name, version and entry go before [dependencies])"
+                "expected '{ field = \"value\", ... }' (name, version, entry and out go before [dependencies])"
                     .to_string(),
             );
         }

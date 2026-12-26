@@ -5,18 +5,28 @@
 //! `.axol` (`game.axol/src/main.fire`) and the ones of a library with its own
 //! (`@vec2/src/mod.fire`). They must never be used on disk, where they could
 //! find some file of the current folder.
+//!
+//! The ones of a `.axol` that is a library start with its whole path, as if the
+//! file were a folder: `/p/libs/vec2.axol/src/mod.fire`, and
+//! `/p/libs/vec2.axol/@util/src/mod.fire` for a library that it uses. They live
+//! with real paths, and never are one: nothing can be inside a file.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use fire::prelude::*;
 
 use super::code::decode_unit;
-use super::extract::AxolExtraction;
-use super::index::{AxolBundledFile, AxolBundledModule, AxolIndex, damaged};
+use super::extract::{AxolExtraction, copy_with_crc};
+use super::index::{
+    AxolBundleKind, AxolBundledFile, AxolBundledModule, AxolBundledPackage, AxolIndex,
+    AxolModuleOutline, damaged, read_header,
+};
 use crate::project::AxolPackage;
 use crate::standard::import::{AxolImporter, AxolImports, prelude_for};
 use crate::standard::utils::fail;
@@ -32,13 +42,19 @@ pub struct AxolBundle {
     /// It stays open: another one may take its place while this one runs.
     file: RefCell<File>,
 
+    index: Arc<AxolIndex>,
+
+    /// What tells this index from any other.
+    crc: u32,
+
+    /// In the order of the index.
     packages: Vec<Bundled>,
 
-    /// The path of the entry.
+    /// The path of the entry; the one of the folder, in a library.
     start: PathBuf,
 
-    /// By path.
-    modules: HashMap<PathBuf, AxolBundledModule>,
+    /// By path, the numbers of the package and of the module in it.
+    modules: HashMap<PathBuf, (usize, usize)>,
     links: HashMap<PathBuf, PathBuf>,
 
     /// The entries, which may not be modules.
@@ -51,34 +67,94 @@ pub struct AxolBundle {
 #[derive(Debug)]
 struct Bundled {
     package: Rc<AxolPackage>,
-    dependencies: Vec<(String, usize)>,
 
     /// Each file and where its bytes start.
     files: Vec<(AxolBundledFile, u64)>,
 }
 
+/// An index that was read, and where the bytes of the files start.
+type Indexed = (Arc<AxolIndex>, u64);
+
+/// The header of a file and its size: another content has another.
+type Stamp = (Vec<u8>, u64);
+
+/// The libraries that this process read, by path, with the stamp that each file
+/// had. The editor asks many things about the same library, each
+/// one from the start, and each test of `axol test` loads it again.
+static LIBRARIES: Mutex<Option<HashMap<PathBuf, (Stamp, Indexed)>>> = Mutex::new(None);
+
+/// `AxolIndex::read` of a library. The header has the CRC32 of the index: while
+/// it is the same, so is the index.
+fn read_library(path: &Path, file: &mut File, shown: &str) -> Result<Indexed, String> {
+    let unreadable = |e: std::io::Error| format!("failed to read '{shown}': {e}");
+
+    let header = read_header(file).map_err(unreadable)?;
+    let size = file.metadata().map_err(unreadable)?.len();
+    let stamp = (header, size);
+
+    let mut libraries = LIBRARIES.lock().unwrap_or_else(PoisonError::into_inner);
+    let libraries = libraries.get_or_insert_default();
+
+    if let Some((known, read)) = libraries.get(path)
+        && *known == stamp
+    {
+        return Ok(read.clone());
+    }
+
+    let (index, offset) = AxolIndex::read(file, shown, AxolBundleKind::Library)?;
+    let read = (Arc::new(index), offset);
+
+    libraries.insert(path.to_path_buf(), (stamp, read.clone()));
+
+    Ok(read)
+}
+
 impl AxolBundle {
+    /// Opens a program.
     pub fn open(path: &Path) -> Result<Rc<Self>, String> {
         let name = path.file_name().unwrap_or(path.as_os_str());
 
-        Self::open_as(path, Path::new(name))
+        Self::open_as(path, Path::new(name), AxolBundleKind::Program)
     }
 
-    /// `open`, with another name for the folder of the program.
-    pub fn open_as(path: &Path, name: &Path) -> Result<Rc<Self>, String> {
+    /// Opens a library, whose `path` is canonical.
+    pub fn open_library(path: &Path) -> Result<Rc<Self>, String> {
         let shown = path.to_string_lossy().into_owned();
+        let mut file = open_file(path, &shown)?;
+        let read = read_library(path, &mut file, &shown)?;
 
-        let mut file = match File::open(path) {
-            Ok(file) => file,
-            Err(e) => return Err(format!("failed to open '{shown}': {e}")),
+        Self::with_index(shown, file, read, path)
+    }
+
+    /// `open`, with another name for the folder of the program or library.
+    pub fn open_as(path: &Path, name: &Path, kind: AxolBundleKind) -> Result<Rc<Self>, String> {
+        let shown = path.to_string_lossy().into_owned();
+        let mut file = open_file(path, &shown)?;
+        let (index, offset) = AxolIndex::read(&mut file, &shown, kind)?;
+
+        Self::with_index(shown, file, (Arc::new(index), offset), name)
+    }
+
+    fn with_index(
+        shown: String,
+        mut file: File,
+        (index, mut offset): Indexed,
+        name: &Path,
+    ) -> Result<Rc<Self>, String> {
+        let crc = match read_header(&mut file) {
+            Ok(header) => header
+                .last_chunk()
+                .map_or(0, |crc| u32::from_le_bytes(*crc)),
+            Err(e) => return Err(format!("failed to read '{shown}': {e}")),
         };
 
-        let (index, mut offset) = AxolIndex::read(&mut file, &shown)?;
         let dirs = package_dirs(&index, name);
 
         let mut bundle = Self {
             shown,
             file: RefCell::new(file),
+            index: index.clone(),
+            crc,
             packages: Vec::new(),
             start: inside(&dirs[0], &index.start),
             modules: HashMap::new(),
@@ -87,7 +163,7 @@ impl AxolBundle {
             extraction: RefCell::new(None),
         };
 
-        for (package, dir) in index.packages.into_iter().zip(dirs) {
+        for (number, (package, dir)) in index.packages.iter().zip(dirs).enumerate() {
             let entry = inside(&dir, &package.entry);
 
             if package.has_entry {
@@ -100,17 +176,17 @@ impl AxolBundle {
                     .insert(inside(&dir, link), inside(&dir, target));
             }
 
-            for module in package.modules {
-                bundle.modules.insert(inside(&dir, &module.path), module);
+            for (at, module) in package.modules.iter().enumerate() {
+                bundle
+                    .modules
+                    .insert(inside(&dir, &module.path), (number, at));
             }
 
             let mut files = Vec::new();
 
-            for file in package.files {
-                let size = file.size;
-
-                files.push((file, offset));
-                offset += size;
+            for file in &package.files {
+                files.push((file.clone(), offset));
+                offset += file.size;
             }
 
             bundle.packages.push(Bundled {
@@ -118,11 +194,10 @@ impl AxolBundle {
                     root: inside(&dir, &package.root),
                     tests: inside(&dir, &package.tests),
                     entry,
-                    // By number, in `Bundled`.
+                    // By number, in the index.
                     dependencies: Vec::new(),
                     dir,
                 }),
-                dependencies: package.dependencies,
                 files,
             });
         }
@@ -148,15 +223,83 @@ impl AxolBundle {
             .position(|bundled| bundled.package.dir == package.dir)
     }
 
+    /// What the index says of `package`, if it is of this file.
+    pub fn described(&self, package: &AxolPackage) -> Option<&AxolBundledPackage> {
+        self.number_of(package)
+            .map(|number| &self.index.packages[number])
+    }
+
+    /// The files of `package`, each one with where its bytes start.
+    pub fn files(&self, package: &AxolPackage) -> &[(AxolBundledFile, u64)] {
+        self.number_of(package)
+            .map_or(&[], |number| &self.packages[number].files)
+    }
+
+    /// Copies one of `files` to `out`.
+    pub fn copy(
+        &self,
+        (file, offset): &(AxolBundledFile, u64),
+        out: &mut impl Write,
+    ) -> Result<(), String> {
+        let bundle = &mut *self.file.borrow_mut();
+
+        let copied = bundle
+            .seek(SeekFrom::Start(*offset))
+            .and_then(|_| copy_with_crc(&mut bundle.take(file.size), out))
+            .map_err(|e| format!("failed to copy '{}' of '{}': {e}", file.path, self.shown))?;
+
+        if copied == (file.size, file.crc) {
+            Ok(())
+        } else {
+            Err(damaged(&self.shown, &format!("'{}' changed", file.path)))
+        }
+    }
+
+    /// The libraries that `importer` uses, by the names it gives them.
+    pub fn dependencies(&self, importer: &AxolPackage) -> Vec<(String, Rc<AxolPackage>)> {
+        let described = self.described(importer);
+
+        described
+            .iter()
+            .flat_map(|package| &package.dependencies)
+            .map(|(name, number)| (name.clone(), self.package(*number)))
+            .collect()
+    }
+
     /// The library that `importer` calls `name`.
     pub fn library(&self, name: &str, importer: &AxolPackage) -> Option<Rc<AxolPackage>> {
-        let importer = &self.packages[self.number_of(importer)?];
-
-        importer
+        self.described(importer)?
             .dependencies
             .iter()
             .find(|(known, _)| known == name)
             .map(|(_, number)| self.package(*number))
+    }
+
+    /// The package that `path` is of. The folder of a library may be inside the
+    /// one of who uses it.
+    pub fn owner(&self, path: &Path) -> Option<Rc<AxolPackage>> {
+        self.packages
+            .iter()
+            .map(|bundled| &bundled.package)
+            .filter(|package| path.starts_with(&package.dir))
+            .max_by_key(|package| package.dir.components().count())
+            .cloned()
+    }
+
+    fn module(&self, path: &Path) -> Option<&AxolBundledModule> {
+        let (package, module) = self.modules.get(path)?;
+
+        Some(&self.index.packages[*package].modules[*module])
+    }
+
+    /// The outline of a module of a library.
+    pub fn outline(&self, path: &Path) -> Option<&AxolModuleOutline> {
+        self.module(path).map(|module| &module.outline)
+    }
+
+    /// The CRC32 of the index.
+    pub fn crc(&self) -> u32 {
+        self.crc
     }
 
     /// `path` without its links.
@@ -202,7 +345,7 @@ impl AxolBundle {
         let sources = &imports.error_sources;
         let id = sources.get_or_insert_path(&importer.file);
 
-        let Some(module) = self.modules.get(&importer.file) else {
+        let Some(module) = self.module(&importer.file) else {
             return Err(fail(format!(
                 "'{}' has no '{}'",
                 self.shown,
@@ -262,12 +405,28 @@ fn inside(dir: &Path, path: &str) -> PathBuf {
         .fold(dir.to_path_buf(), |dir, part| dir.join(part))
 }
 
-/// The virtual folder of each package: `name` for the program, and `@lib` for
-/// a library, by the first name that something calls it; `@lib-2` if there is
-/// another.
+fn open_file(path: &Path, shown: &str) -> Result<File, String> {
+    File::open(path).map_err(|e| format!("failed to open '{shown}': {e}"))
+}
+
+/// The virtual folder of each package: `name` for the one that was built, and
+/// `@lib` for a library it uses, by the first name that something calls it;
+/// `@lib-2` if there is another. If the one built is a library too, they are
+/// inside `name`.
 fn package_dirs(index: &AxolIndex, name: &Path) -> Vec<PathBuf> {
     let mut used = HashSet::new();
     let mut dirs = vec![name.to_path_buf()];
+
+    let around = match index.kind {
+        AxolBundleKind::Program => PathBuf::new(),
+
+        AxolBundleKind::Library => {
+            // What it has there itself keeps its place. The editor puts them on
+            // the disk, where `@A` may be `@a`.
+            used.extend(index.packages.iter().take(1).flat_map(names_at_the_top));
+            name.to_path_buf()
+        }
+    };
 
     for number in 1..index.packages.len() {
         let library = index
@@ -279,12 +438,26 @@ fn package_dirs(index: &AxolIndex, name: &Path) -> Vec<PathBuf> {
 
         let label = std::iter::once(format!("@{library}"))
             .chain((2..).map(|count| format!("@{library}-{count}")))
-            .find(|label| !used.contains(label))
+            .find(|label| !used.contains(&label.to_lowercase()))
             .unwrap_or_default();
 
-        used.insert(label.clone());
-        dirs.push(PathBuf::from(label));
+        used.insert(label.to_lowercase());
+        dirs.push(around.join(label));
     }
 
     dirs
+}
+
+/// The first part of every path that `package` has, in lowercase.
+fn names_at_the_top(package: &AxolBundledPackage) -> impl Iterator<Item = String> {
+    let modules = package.modules.iter().map(|module| &module.path);
+    let files = package.files.iter().map(|file| &file.path);
+    let links = package.links.iter().flat_map(|(link, to)| [link, to]);
+
+    modules
+        .chain(files)
+        .chain(links)
+        .chain([&package.root, &package.entry, &package.tests])
+        .filter_map(|path| path.split('/').next())
+        .map(str::to_lowercase)
 }

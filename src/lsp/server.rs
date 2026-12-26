@@ -897,7 +897,7 @@ impl<W: Write> AxolServer<W> {
     /// Asks the editor to tell when a file that changes what imports find is
     /// created, changed or deleted: a server can't say so in `initialize`.
     fn watch_files(&mut self) -> io::Result<()> {
-        let watchers = ["**/*.fire", "**/axol.toml", "**/axol.lock"]
+        let watchers = ["**/*.fire", "**/*.axol", "**/axol.toml", "**/axol.lock"]
             .map(|pattern| Json::object([("globPattern", Json::string(pattern))]));
 
         let registration = Json::object([

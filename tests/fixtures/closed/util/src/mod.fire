@@ -1,0 +1,12 @@
+import("package") as _package;
+import("fs") as _fs;
+
+/// Some text of the library.
+func text() { return _fs:read(_package:path("data/u.txt")); }
+
+type Counter {
+    var count = 0;
+    func next(self) { self.count += 1; return self.count; }
+}
+
+func fail(why) { throw("util: " .. why); }

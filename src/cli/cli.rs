@@ -1,14 +1,15 @@
 use std::env;
 use std::path::{Path, PathBuf};
 
-use crate::bundle::{AXOL_EXTENSION, AxolBuild, build, check_buildable};
+use crate::bundle::{AXOL_EXTENSION, AxolBuild, AxolBuildRequest, build, plan};
 use crate::check::{AxolCheck, check};
 use crate::debug::error::{format_message, format_warning, stderr_wants_color, stdout_wants_color};
 use crate::execute::*;
 use crate::libraries::{self, AxolAddRequest, AxolReport};
 use crate::lsp;
 use crate::project::{
-    AxolProject, create_library, create_project, find_project, is_dependency_name,
+    AxolProject, canonicalize, create_library, create_project, find_project, is_dependency_name,
+    relative_path, shown_path,
 };
 use crate::testing::{AxolTestFilter, run_tests};
 
@@ -22,8 +23,9 @@ pub enum AxolCLI {
         /// Passed to the program as `os:args()`.
         args: Vec<String>,
     },
-    /// `axol build` makes a `.axol` of the project around the current folder.
-    Build,
+    /// `axol build [--lib] [--out <folder>]` makes a `.axol` of the project around
+    /// the current folder; the error is a problem in the arguments.
+    Build(Result<AxolBuildRequest, String>),
     /// `axol check` checks the project around the current folder, and
     /// `axol check <file.fire>` a single file, without running anything.
     Check {
@@ -43,7 +45,7 @@ pub enum AxolCLI {
     },
     /// `axol install` downloads what `[dependencies]` needs.
     Install,
-    /// `axol add --git <url> ...` or `axol add --path <folder> ...`; the
+    /// `axol add --git <url> ...` or `axol add --path <path> ...`; the
     /// error is a problem in the arguments.
     Add(Result<AxolAddRequest, String>),
     /// `axol update [name]` moves branches to their newest commits.
@@ -72,7 +74,7 @@ impl AxolCLI {
         match args.next().as_deref() {
             Some("run") => parse_run(args),
 
-            Some("build") if args.len() == 0 => AxolCLI::Build,
+            Some("build") => parse_build(args),
 
             Some("check") => parse_check(args),
 
@@ -135,9 +137,14 @@ impl AxolCLI {
                 }
             }
 
-            Self::Build => match build_project() {
-                Ok(built) => {
-                    print_build(&built);
+            Self::Build(Err(problem)) => {
+                eprintln!("{}", format_message(problem));
+                1
+            }
+
+            Self::Build(Ok(request)) => match build_project(request) {
+                Ok((shown, built)) => {
+                    print_build(&shown, &built);
                     0
                 }
 
@@ -313,37 +320,61 @@ fn print_check(found: &AxolCheck) -> bool {
     found.errors.is_none()
 }
 
-/// Checks and builds the project around the current folder. The error is
-/// already formatted, and empty if it was already shown.
-fn build_project() -> Result<AxolBuild, String> {
+/// Checks and builds the project around the current folder. Returns also the path
+/// of the file, as the user calls it. The error is already formatted, and empty if
+/// it was already shown.
+fn build_project(request: &AxolBuildRequest) -> Result<(String, AxolBuild), String> {
+    let cwd = match env::current_dir() {
+        Ok(cwd) => cwd,
+
+        Err(e) => {
+            return Err(format_message(&format!(
+                "cannot read the current folder: {e}"
+            )));
+        }
+    };
+
     let project = match current_project() {
         Ok(project) => project,
         Err(e) => return Err(format_message(&e)),
     };
 
-    // Before its errors: a library has none.
-    if let Err(e) = check_buildable(&project) {
-        return Err(format_message(&e));
-    }
+    // Before the errors in its code: they are not why it can't be built.
+    let plan = match plan(&project, request, &cwd) {
+        Ok(plan) => plan,
+        Err(e) => return Err(format_message(&e)),
+    };
 
-    match check(&AxolTarget::Project(project.clone())) {
-        Ok(found) if print_check(&found) => build(&project),
+    let built = match check(&AxolTarget::Project(project.clone())) {
+        Ok(found) if print_check(&found) => build(&project, &plan),
         Ok(_) => Err(String::new()),
         Err(e) => Err(e),
-    }
+    };
+
+    built.map(|built| {
+        let shown = match &request.out {
+            Some(out) => shown_path(&Path::new(out).join(&plan.name)),
+            None => shown_from(&cwd, &built.path),
+        };
+
+        (shown, built)
+    })
 }
 
-fn print_build(built: &AxolBuild) {
+/// `file` as it is called from the folder `cwd`: `../game.axol`.
+fn shown_from(cwd: &Path, file: &Path) -> String {
+    let real = |path: &Path| canonicalize(path).unwrap_or(path.to_path_buf());
+
+    relative_path(&real(cwd), &real(file)).unwrap_or_else(|| file.to_string_lossy().into_owned())
+}
+
+fn print_build(shown: &str, built: &AxolBuild) {
     let modules = match built.modules {
         1 => "1 module".to_string(),
         count => format!("{count} modules"),
     };
 
-    println!(
-        "created {}: {modules}, {}",
-        built.name,
-        shown_size(built.size)
-    );
+    println!("created {shown}: {modules}, {}", shown_size(built.size));
 
     if built.files.is_empty() {
         println!("no other files are in it");
@@ -470,6 +501,38 @@ fn parse_run(mut args: impl Iterator<Item = String>) -> AxolCLI {
     }
 }
 
+/// Parses the arguments after `build`: each one at most once, in any order.
+fn parse_build(mut args: impl Iterator<Item = String>) -> AxolCLI {
+    const USAGE: &str = "usage: axol build [--lib] [--out <folder>]";
+
+    let mut request = AxolBuildRequest::default();
+
+    while let Some(flag) = args.next() {
+        let problem = match flag.as_str() {
+            "--lib" if !request.lib => {
+                request.lib = true;
+                continue;
+            }
+
+            "--out" if request.out.is_none() => match args.next() {
+                Some(folder) => {
+                    request.out = Some(folder);
+                    continue;
+                }
+
+                None => format!("missing the folder of '--out' ({USAGE})"),
+            },
+
+            "--lib" | "--out" => format!("'{flag}' is set twice"),
+            _ => format!("unexpected argument '{flag}' ({USAGE})"),
+        };
+
+        return AxolCLI::Build(Err(problem));
+    }
+
+    AxolCLI::Build(Ok(request))
+}
+
 /// Parses the arguments after `check`: at most one file.
 fn parse_check(mut args: impl Iterator<Item = String>) -> AxolCLI {
     match (args.next(), args.next()) {
@@ -524,7 +587,7 @@ fn parse_new(args: impl Iterator<Item = String>) -> AxolCLI {
 
 /// Parses the arguments after `add`: each flag at most once, with a value.
 fn parse_add(mut args: impl Iterator<Item = String>) -> Result<AxolAddRequest, String> {
-    const USAGE: &str = "usage: axol add --git <url> [--version <tag> | --branch <name> | --commit <commit>] [--as <name>], or axol add --path <folder> [--as <name>]";
+    const USAGE: &str = "usage: axol add --git <url> [--version <tag> | --branch <name> | --commit <commit>] [--as <name>], or axol add --path <folder or file.axol> [--as <name>]";
 
     let mut request = AxolAddRequest::default();
     let source = &mut request.source;
@@ -602,10 +665,16 @@ COMMANDS:
                                   only). Arguments after the file go to the
                                   program, even when they look like flags.
     run <file.axol> [args...]     Run a program made by 'axol build'
-    build                         Make <name>.axol, next to axol.toml: one
-                                  file with the compiled project, its
-                                  libraries and the other files of both. Who
-                                  runs it needs Axol, but not the source code
+    build                         Make <name>.axol: one file with the compiled
+                                  project, its libraries and the other files
+                                  of both. Who uses it needs Axol, but not the
+                                  source code. Without an entry file, it is a
+                                  library, for 'axol add --path'
+    build --lib                   Make a library, even with an entry file,
+                                  which stays out
+    build --out <folder>          Put the file in <folder>, not next to
+                                  axol.toml. The same as out = \"<folder>\"
+                                  there, and wins over it
     check                         Check every file of the project without
                                   running anything: syntax, unknown names,
                                   assignments to constants and imports. It
@@ -632,6 +701,7 @@ COMMANDS:
                                   as github:owner/repo (by default, its
                                   highest vX.Y.Z tag), and install it
     add --path <folder>           Add a library from a folder
+    add --path <file.axol>        Add a library made by 'axol build'
     add ... --as <name>           Choose the name it is imported with
     remove <name>                 Remove a library from the project
     update [name]                 Move the libraries that follow a branch to
@@ -689,8 +759,37 @@ mod tests {
 
     #[test]
     fn parses_build() {
-        assert_eq!(parse(&["build"]), AxolCLI::Build);
-        assert_eq!(parse(&["build", "x"]), AxolCLI::Help);
+        let request = |lib, out: Option<&str>| {
+            AxolCLI::Build(Ok(AxolBuildRequest {
+                lib,
+                out: out.map(String::from),
+            }))
+        };
+
+        assert_eq!(parse(&["build"]), request(false, None));
+        assert_eq!(parse(&["build", "--lib"]), request(true, None));
+        assert_eq!(parse(&["build", "--out", "x"]), request(false, Some("x")));
+
+        for args in [["--lib", "--out", "x"], ["--out", "x", "--lib"]] {
+            let args = [&["build"][..], &args].concat();
+            assert_eq!(parse(&args), request(true, Some("x")));
+        }
+
+        for (args, expected) in [
+            (&["build", "x"][..], "unexpected argument 'x'"),
+            (&["build", "--out"], "missing the folder of '--out'"),
+            (&["build", "--lib", "--lib"], "'--lib' is set twice"),
+            (
+                &["build", "--out", "a", "--out", "b"],
+                "'--out' is set twice",
+            ),
+        ] {
+            let AxolCLI::Build(Err(error)) = parse(args) else {
+                panic!("expected an error: {args:?}");
+            };
+
+            assert!(error.contains(expected), "{args:?}: {error}");
+        }
     }
 
     #[test]

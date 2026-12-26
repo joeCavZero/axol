@@ -1,0 +1,4 @@
+//! The shapes.
+import("/shapes/square") as _sq;
+_sq:area as area;
+_sq:Square as Square;

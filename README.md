@@ -32,7 +32,7 @@ projects, libraries, tests and editor support.
 - Libraries from git, with their exact commits kept in `axol.lock`.
 - `axol check` finds errors without running the program.
 - `axol test` runs the tests of a project.
-- `axol build` puts a whole program in one file, without its source code.
+- `axol build` puts a whole program or library in one file, without its source code.
 - A language server for editors.
 - Green threads, and channels to pass values between them.
 - Operators and special methods on your own types.
@@ -171,7 +171,9 @@ axol run examples/tour.fire
 | `axol run -- [args...]` | runs the project with arguments |
 | `axol run <file.fire> [args...]` | runs a single file, which can only import the standard library |
 | `axol run <file.axol> [args...]` | runs a program made by `axol build` |
-| `axol build` | makes `<name>.axol`, one file with the compiled project, its libraries and their files: see [docs/build.md](docs/build.md) |
+| `axol build` | makes `<name>.axol`, one file with the compiled project, its libraries and their files. Without an entry file, it is a library: see [docs/build.md](docs/build.md) |
+| `axol build --lib` | makes a library, even if the project has an entry file |
+| `axol build --out <folder>` | puts the file in that folder |
 | `axol check` | checks every file of the project without running anything |
 | `axol check <file.fire>` | checks a single file |
 | `axol test` | runs the tests of the project |
@@ -180,6 +182,7 @@ axol run examples/tour.fire
 | `axol install` | installs the libraries of the project, at the commits of `axol.lock` |
 | `axol add --git <url>` | adds a library from a git repository; `--version`, `--branch` or `--commit` chooses which one |
 | `axol add --path <folder>` | adds a library from a folder |
+| `axol add --path <file.axol>` | adds a library made by `axol build` |
 | `axol add ... --as <name>` | chooses the name the library is imported with |
 | `axol remove <name>` | removes a library from the project |
 | `axol update [name]` | moves the libraries that follow a branch to its newest commit, and tells about new versions |
@@ -253,7 +256,7 @@ and Helix.
 
 | File | What it explains |
 |------|------------------|
-| [build.md](docs/build.md) | `axol build`: a program in one file, what goes in it and what others can read |
+| [build.md](docs/build.md) | `axol build`: a program or a library in one file, what goes in it and what others can read |
 | [comments.md](docs/comments.md) | documentation comments, `///` and `//!`, which editors show |
 | [constructors.md](docs/constructors.md) | `__new`, which runs when a type is called, and the other special methods |
 | [editor.md](docs/editor.md) | setting up an editor, and what the language server can and cannot see |

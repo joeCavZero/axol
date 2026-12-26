@@ -12,7 +12,7 @@ const vscode = require("vscode");
 const { LanguageClient } = require("vscode-languageclient/node");
 
 // What changes the errors of a file without changing the file.
-const WATCHED = ["**/*.fire", "**/axol.toml", "**/axol.lock"];
+const WATCHED = ["**/*.fire", "**/*.axol", "**/axol.toml", "**/axol.lock"];
 
 const PROBE_LIMIT_MS = 10000;
 

@@ -10,6 +10,7 @@ use fire::lexer::{FireToken, lex_source};
 use fire::parser::parse_program;
 use fire::prelude::*;
 
+use super::library_files::{self, is_library_file};
 use super::position::{AxolLspRange, range_of};
 use super::resolve::AxolWorkspace;
 use super::std_files::is_std_file;
@@ -200,7 +201,9 @@ fn stack_for(tokens: usize) -> usize {
 /// The errors of the file `uri` if its text were `text`, as `axol check` finds them.
 pub fn errors(uri: &str, text: &Arc<String>) -> Vec<AxolLspDiagnostic> {
     let file = match find_place(uri) {
-        Place::NotFire | Place::Downloaded(_) | Place::Std(_) => return Vec::new(),
+        Place::NotFire | Place::Downloaded(_) | Place::Std(_) | Place::Library(_) => {
+            return Vec::new();
+        }
         Place::BadProject(problem) => return vec![error(text, problem, None)],
         Place::Checked(file) => file,
     };
@@ -432,6 +435,9 @@ enum Place {
     /// code in their functions.
     Std(PathBuf),
 
+    /// One of the files that describe a library in a `.axol`: its canonical path.
+    Library(PathBuf),
+
     /// Its project's `axol.toml` is invalid, so its rules are unknown.
     BadProject(String),
 
@@ -483,6 +489,25 @@ pub fn find_home(uri: &str) -> Option<AxolHome> {
         }
 
         Place::Std(path) => (path, None),
+
+        Place::Library(path) => {
+            return Some(match library_files::origin(&path) {
+                Some((path, package, packages)) => AxolHome {
+                    path,
+                    package: Some((*package).clone()),
+                    packages,
+                    problem,
+                },
+
+                None => AxolHome {
+                    path,
+                    package: None,
+                    packages: AxolPackages::default(),
+                    problem,
+                },
+            });
+        }
+
         Place::Checked(file) => (file.path, file.package),
 
         Place::Downloaded(path) => {
@@ -545,6 +570,10 @@ fn find_place(uri: &str) -> Place {
 
     if is_std_file(&path) {
         return Place::Std(path);
+    }
+
+    if is_library_file(&path) {
+        return Place::Library(path);
     }
 
     let found = search_project(path.parent().unwrap_or(&path)).and_then(|project| match project {

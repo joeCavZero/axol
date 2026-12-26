@@ -765,6 +765,16 @@ impl AxolIndex {
         self.assignments_in(self.given().members.get(name))
     }
 
+    /// The names that get another value as members of something: `a:x` and `a.x`.
+    pub fn assigned_members(&self) -> impl Iterator<Item = usize> + '_ {
+        self.assignments
+            .iter()
+            .filter(|assignment| {
+                assignment.is_attribute || assignment.target.1 - assignment.target.0 > 1
+            })
+            .map(|assignment| assignment.target.1 - 1)
+    }
+
     fn assignments_in(&self, found: Option<&Vec<usize>>) -> impl Iterator<Item = &AxolAssignment> {
         let found = found.map_or(&[] as &[usize], Vec::as_slice);
 

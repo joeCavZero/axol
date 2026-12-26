@@ -16,7 +16,7 @@ use fire::parser::{FireAST, FireDeclaration, parse_program};
 use fire::prelude::*;
 
 use crate::debug::error::{format_fire_error_with_env, format_message};
-use crate::execute::{AxolEnvironment, AxolRunOptions, load_and_init, prepare};
+use crate::execute::{AxolEnvironment, AxolRunOptions, load_and_init, prepare, remove_extracted};
 use crate::project::{AxolFileSearch, AxolPackage, AxolProject, shown_path};
 use crate::standard::ffi;
 use crate::standard::import::{AxolImporter, load_file};
@@ -269,6 +269,7 @@ fn run_test(
     };
 
     // As at the end of a program: the process ends after the last test.
+    remove_extracted(&imports);
     ffi::forget_libraries();
 
     match result {

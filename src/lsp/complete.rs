@@ -358,7 +358,14 @@ fn imports(workspace: &AxolWorkspace, at: usize) -> Option<Vec<AxolCompletion>> 
         };
 
         // What the editor has wins, as in everything else.
-        let docs = match workspace.open_text(&path) {
+        let outline = workspace.packages().outline(&path);
+
+        let text = match &outline {
+            Some(outline) => Some(outline.text.as_str()),
+            None => workspace.open_text(&path),
+        };
+
+        let docs = match text {
             Some(text) => AxolIndex::new(text)
                 .docs
                 .map_or(AxolCompletionDocs::None, AxolCompletionDocs::Text),

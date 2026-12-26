@@ -20,9 +20,10 @@ use super::analyze::{AxolHome, canonical, find_home};
 use super::index::{AxolIndex, AxolScope, AxolSymbolKind, AxolTokens};
 use super::infer::value_at;
 use super::position::{AxolTokenPlace, token_places};
-use super::std_files;
 use super::uri::{file_path, file_uri};
-use crate::project::{AxolPackage, AxolPackages};
+use super::{library_files, std_files};
+use crate::bundle::index::AxolModuleOutline;
+use crate::project::{AxolPackage, AxolPackages, AxolStorage};
 use crate::standard::import::{AxolImportTarget, AxolImporter, resolve_import};
 
 /// How many names and expressions a request may look at.
@@ -50,6 +51,14 @@ pub struct AxolFile {
     /// Whether it is one of the std, whose text is in this program and not on the
     /// disk.
     pub is_std: bool,
+
+    /// Whether it is the contour of a module of a `.axol`, whose code is not there.
+    /// Its path is not on the disk either.
+    pub is_outline: bool,
+
+    /// In a contour, the first token of each type that the author did not write, and
+    /// whether it is certain.
+    inferred: HashMap<usize, bool>,
 
     /// Whether it has the methods of the values that are not objects.
     pub is_methods: bool,
@@ -81,6 +90,8 @@ impl AxolFile {
     ) -> Self {
         Self {
             is_std: false,
+            is_outline: false,
+            inferred: HashMap::new(),
             is_methods: path == std_files::path_of(std_files::METHODS),
             path,
             uri,
@@ -89,6 +100,32 @@ impl AxolFile {
             package,
             places: OnceCell::new(),
         }
+    }
+
+    /// A module of a `.axol`.
+    fn outline(
+        path: PathBuf,
+        uri: Option<String>,
+        outline: AxolModuleOutline,
+        package: Option<Rc<AxolPackage>>,
+    ) -> Self {
+        let inferred = outline.inferred.iter();
+
+        Self {
+            is_outline: true,
+            inferred: inferred.map(|hint| (hint.token, hint.is_certain)).collect(),
+            ..Self::new(path, uri, Arc::new(outline.text), package)
+        }
+    }
+
+    /// Whether the author did not write this type.
+    pub fn is_inferred(&self, hint: AxolTokens) -> bool {
+        self.inferred.contains_key(&hint.0)
+    }
+
+    /// Whether the code leaves no doubt about this type.
+    fn is_certain(&self, hint: AxolTokens) -> bool {
+        self.inferred.get(&hint.0).copied().unwrap_or(true)
     }
 
     /// Where each token of the index is.
@@ -261,8 +298,22 @@ impl AxolWorkspace {
         package: Option<AxolPackage>,
         packages: AxolPackages,
     ) -> Self {
+        // One of a library is there already, with it.
+        let known = packages.outline(&path);
         let package = package.map(|package| packages.insert(package));
-        let file = Rc::new(AxolFile::new(path.clone(), uri, text, package));
+
+        let file = match known {
+            Some(outline) if outline.text == *text => {
+                AxolFile::outline(path.clone(), uri, outline, package)
+            }
+
+            known => AxolFile {
+                is_outline: known.is_some() || library_files::is_library_file(&path),
+                ..AxolFile::new(path.clone(), uri, text, package)
+            },
+        };
+
+        let file = Rc::new(file);
 
         Self {
             files: RefCell::new(HashMap::from([(path, Some(file.clone()))])),
@@ -282,7 +333,7 @@ impl AxolWorkspace {
 
     /// The URI to give the editor for `file`. If it opened the project by a
     /// link, all the files of the project are shown there. `None` if it is a file
-    /// of the std and it could not be put on the disk.
+    /// of the std or of a `.axol` and it could not be put on the disk.
     pub fn uri_of(&self, file: &AxolFile) -> Option<String> {
         if let Some(uri) = &file.uri {
             return Some(uri.clone());
@@ -290,6 +341,15 @@ impl AxolWorkspace {
 
         if file.is_std && !std_files::write(&file.path, &file.text) {
             return None;
+        }
+
+        if file.is_outline {
+            let AxolStorage::Bundle(bundle) = self.packages.storage_of(file.package.as_ref()?)
+            else {
+                return None;
+            };
+
+            return library_files::put(&bundle, &file.path, &file.text).map(|path| file_uri(&path));
         }
 
         let linked = self.link.as_ref().and_then(|(link, real)| {
@@ -852,14 +912,25 @@ impl AxolWorkspace {
     }
 
     /// The text in the editor wins over the one on disk.
-    fn load(&self, path: PathBuf, package: Rc<AxolPackage>) -> Option<Rc<AxolFile>> {
+    pub(crate) fn load(&self, path: PathBuf, package: Rc<AxolPackage>) -> Option<Rc<AxolFile>> {
         if let Some(file) = self.files.borrow().get(&path) {
             return file.clone();
         }
 
-        let file = self
-            .read(&path)
-            .map(|(uri, text)| Rc::new(AxolFile::new(path.clone(), uri, text, Some(package))));
+        let file = match self.packages.outline(&path) {
+            Some(outline) => Some(AxolFile::outline(
+                path.clone(),
+                None,
+                outline,
+                Some(package),
+            )),
+
+            None => self
+                .read(&path)
+                .map(|(uri, text)| AxolFile::new(path.clone(), uri, text, Some(package))),
+        };
+
+        let file = file.map(Rc::new);
 
         self.files.borrow_mut().insert(path, file.clone());
         file
@@ -1145,6 +1216,11 @@ impl AxolWorkspace {
             return Some(object);
         }
 
+        // Only a guess, and the value that is there may not be the only one.
+        if declared.hint.is_some_and(|hint| !file.is_certain(hint)) {
+            return None;
+        }
+
         if !declared.constant && index.is_reassigned(symbol) {
             return None;
         }
@@ -1201,6 +1277,10 @@ impl AxolWorkspace {
 
     /// A value of the type that a hint names: `T`, `geo:T`, `vec[T]` or `T|nil`.
     fn hinted(&self, file: &Rc<AxolFile>, (start, end): AxolTokens) -> Option<Value> {
+        if !file.is_certain((start, end)) {
+            return None;
+        }
+
         let index = &file.index;
         let mut only = None;
         let mut first = start;
@@ -1379,7 +1459,7 @@ fn local_paths(root: &Path) -> Vec<String> {
 }
 
 /// Of each name, the last one: `last_named` of all of them.
-fn last_of_each(index: &AxolIndex, symbols: impl Iterator<Item = usize>) -> Vec<usize> {
+pub(super) fn last_of_each(index: &AxolIndex, symbols: impl Iterator<Item = usize>) -> Vec<usize> {
     let mut last: HashMap<&str, usize> = HashMap::new();
 
     for symbol in symbols {

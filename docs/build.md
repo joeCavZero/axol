@@ -1,6 +1,7 @@
-# One file with the whole program
+# One file with a whole program or library
 
-`axol build` makes one file, a `.axol`, from a [project](projects.md):
+`axol build` makes one file, a `.axol`, from a [project](projects.md). A program is run
+with it, and a [library](#libraries) is used by other projects:
 
 ```text
 cd game
@@ -14,14 +15,92 @@ libraries or `git`.
 
 The file is called after the `name` in `axol.toml`, so that name must be one that
 every system accepts for a file: no `/`, `\`, `:`, `*`, `?`, `"`, `<`, `>` or `|`.
-
-Only programs can be built. A [library](libraries.md), a project without an entry
-file, is an error, and a `.axol` can't be used in `[dependencies]`.
+The file also has that name and the `version`.
 
 > **It hides the code, it does not lock it.** The source code is not in the file,
 > but much of it can be rebuilt from what is. Strings, the names of functions,
 > fields and files, and the files themselves can be read by anyone. Never put
-> passwords or keys in a program.
+> passwords or keys in a program or a library.
+
+## Libraries
+
+```text
+cd vec2
+axol build --out ../game/libs      # creates ../game/libs/vec2.axol
+
+cd ../game
+axol add --path libs/vec2.axol     # vec2 = { path = "libs/vec2.axol" }
+```
+
+The code that uses it is the same as with the folder of the library:
+`import("@vec2") as vec2;`. See
+[Closed libraries](libraries.md#closed-libraries) for the side of who uses it.
+
+| The project has            | `axol build` | `axol build --lib` |
+|----------------------------|--------------|--------------------|
+| only `main.fire`           | a program    | error              |
+| only `mod.fire`            | a library    | a library          |
+| `main.fire` and `mod.fire` | a program    | a library, without `main.fire` |
+
+The libraries that it uses go inside the file, so there is nothing else to install.
+
+A library is not run, and a program is not used as a library: each is an error that
+says what to do.
+
+### What others can read in it
+
+An editor needs the names, the parameters and the documentation of a library, so a
+library has an *outline* of each of its files, **as plain text**:
+
+| In the outline                                          | Not in the outline                |
+|---------------------------------------------------------|-----------------------------------|
+| the names it exports: functions, types and `mod`s with their members, `var`s and `const`s | the names at the top of a file that start with `_`, unless something exported leads to them |
+| parameters and types, also the types that Axol [inferred](editor.md#types-that-are-not-written) | the code inside functions |
+| the imports, with the names that start with `_` too      | values that are not a simple literal |
+| the documentation of all that, `///` and `//!`          | the other comments                |
+
+- The members of a type that is there are all there, also the ones that start with `_`.
+- The code of the functions goes compiled, not as text. As the warning above says,
+  that hides it but does not lock it.
+- The files of the libraries inside it have their outlines too.
+
+A program has no outlines.
+
+### A new version of Axol may ask for a new file
+
+A `.axol` has a format, and it is not the same forever. An Axol that has another one
+can't use the file: **its author must build it again**, or whoever has the source
+code. This does not happen with source code, so for a library that is open,
+[git](libraries.md#git-libraries) is still better.
+
+## Where the file goes
+
+Next to `axol.toml`, unless you choose a folder:
+
+```text
+axol build --out dist      # creates dist/game.axol
+```
+
+`--out` starts at the current folder. To not repeat it, write it in `axol.toml`,
+before `[dependencies]`:
+
+```toml
+name = "game"
+version = "0.1.0"
+out = "dist"
+```
+
+- This one starts at the folder of the `axol.toml`, and stays inside the project: it
+  can't be absolute nor have `..`. `--out` can lead anywhere, and wins over it.
+- The folder is created if it does not exist, with the ones above it.
+- It is a folder, not the name of the file. A name that ends in `.axol`, or the one of
+  a file that exists, is an error.
+- In a library that is a dependency of another project, `out` means nothing.
+- If the build fails, the folder is left as it was, with the `.axol` it had.
+
+> **Axol 0.1.1 and older refuse an `axol.toml` with `out`**, as they do with any field
+> they don't know. If you publish a library in git, `out` keeps whoever has one of them
+> from using it: use `--out` instead.
 
 ## What goes in it
 
@@ -29,10 +108,12 @@ file, is an error, and a `.axol` can't be used in `[dependencies]`.
 does. It shows the warnings, and with an error it stops and writes nothing. Then it
 compiles:
 
-- the entry file and every `.fire` file in its folder, even those that nothing
+- the entry file, if it is a program, and every other `.fire` file in its folder, even those that nothing
   imports, since `import("/" .. name)` only decides when it runs;
 - every library of `[dependencies]`, and the ones they use, without their entry
-  files. One that is not installed, or has an error in its code, stops the build.
+  files. One that is not installed, or has an error in its code, stops the build. One
+  that is a `.axol` is already compiled: it goes as it is, with its files, and the new
+  file does not need the old one.
 
 The other files in the folder of the project, and of each library, go as they are,
 except:
@@ -68,7 +149,7 @@ Licenses go because many of them ask for it.
 The same project always gives the same bytes, in the same system and with the same
 Axol.
 
-## The files of the program
+## The files of a program or library
 
 Find them with [`package:path`](std/package.md):
 
@@ -80,8 +161,9 @@ A relative path in `fs`, such as `fs:read("assets/icon.png")`, starts at the fol
 whoever runs the program. It may work in your project and fail everywhere else.
 
 In a `.axol`, the first `package:path` of the project, or of a library, extracts all
-its files to a new temporary folder, which only your user can open. A program that
-never calls it extracts nothing.
+its files to a new temporary folder, which only your user can open. What never calls
+it extracts nothing. A library that is a `.axol` does the same in a project that is
+not, with `axol run` and `axol test`.
 
 **What the program writes there is gone when it ends.** Saved games, settings and
 anything else to keep must go to another folder.
@@ -118,8 +200,13 @@ error: index out of bounds
 
 If two libraries have the same name, the second is `@vec2-2`.
 
+In a project that uses a library that is a `.axol`, the files of the library start with
+the path of that file, `libs/vec2.axol/src/mod.fire:6:12`, and only the files of the
+project show the line of code.
+
 A file that was cut or changed is an error: `'game.axol' is damaged`. This finds
-accidents, not a change made on purpose: run only the programs you trust.
+accidents, not a change made on purpose: run only the programs, and use only the
+libraries, that you trust.
 
 `axol check game.axol` is an error, since there is no source code to check.
 
@@ -132,3 +219,12 @@ accidents, not a change made on purpose: run only the programs you trust.
 
 In a `.gitignore`, `*.axol` are the files that `axol build` makes, and `.axol/` is
 the folder of the [installed libraries](libraries.md#git-libraries).
+
+**`*.axol` also hides the libraries that the project uses**, and without them whoever
+clones it can't run it. To keep the ones in `libs/`, add a line after it:
+
+```text
+*.axol
+!libs/*.axol
+.axol/
+```

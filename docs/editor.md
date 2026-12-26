@@ -129,6 +129,7 @@ It depends on where the file is, not on the folder the editor was opened in:
 | the `entry` of the project                                        | the same, and it must declare `func main`        |
 | anywhere else, or was never saved                                 | it can only import the std; `func main` is not required |
 | inside `.axol/`                                                   | not checked: it is a library that was downloaded. Its names are known all the same |
+| the outline of a [closed library](#closed-libraries)              | not checked: it is only to be read               |
 
 If the project's `axol.toml` is invalid, its problem is shown in the first line
 of the file, and nothing else is checked until it is fixed.
@@ -351,7 +352,8 @@ else, it changes nothing and says where the problem is:
 It refuses to rename:
 
 - what is from the std or from Axol, and the words of the language;
-- what is declared outside the project, such as in a library;
+- what is declared outside the project, such as in a library, with its code or
+  [without](#closed-libraries);
 - `self`, names that start with `__`, and the `main` of the entry file;
 - the text of an import, which is the name of a file.
 
@@ -433,3 +435,21 @@ on Windows. Changing or deleting them has no effect on your programs.
 
 "Optional: `name`." at the end of a description says which parameters can be left
 out: Fire has no syntax for it.
+
+## Closed libraries
+
+A [library in a `.axol`](libraries.md#closed-libraries) has no code to show either, but
+has an outline of each file: what it exports, with the types and the documentation. The
+editor uses it as it would use the code, so *hover*, completion, the arguments and the
+warnings are the same as with the folder of the library, except that:
+
+- a value that is not a simple literal is not shown;
+- a type that the editor could not write in the outline is not known.
+
+*Go to definition* opens the outline. For that Axol writes it in `axol/libraries`, next
+to the folder of the std, in a folder for each content that the `.axol` had. Changing or
+deleting those files has no effect on your programs. They have no errors, no buttons,
+and their names can't be renamed.
+
+When the `.axol` is replaced, the editor reads it again. In editors that do not tell
+about files that change on disk, that happens at the next change or save.

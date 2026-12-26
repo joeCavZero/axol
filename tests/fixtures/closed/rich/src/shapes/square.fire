@@ -1,0 +1,7 @@
+/// A square.
+type Square {
+    var side: int;
+    func __new(side) { return Square:{side = side}; }
+}
+/// The area of `s`.
+func area(s: Square) -> int { return s.side * s.side; }

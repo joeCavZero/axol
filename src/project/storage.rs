@@ -1,4 +1,4 @@
-//! Where the files of a run are: on disk, or in a `.axol`. The rules of the
+//! Where the files of a package are: on disk, or in a `.axol`. The rules of the
 //! imports are the same for both, and ask here.
 
 use std::fs;
@@ -32,6 +32,17 @@ impl AxolStorage {
         match self {
             Self::Disk => super::canonicalize(path),
             Self::Bundle(bundle) => Ok(bundle.canonical(path)),
+        }
+    }
+
+    /// Whether `path`, in the folder of `package`, is not in the one of another
+    /// package of the same `.axol`. On disk, an `axol.toml` tells it.
+    pub fn owns(&self, package: &AxolPackage, path: &Path) -> bool {
+        match self {
+            Self::Disk => true,
+            Self::Bundle(bundle) => bundle
+                .owner(path)
+                .is_some_and(|owner| owner.dir == package.dir),
         }
     }
 

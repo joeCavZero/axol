@@ -100,7 +100,9 @@ impl<'a> AxolWarnings<'a> {
         }
 
         // The file itself was already seen to be fine.
-        if owner.path != file.path && !owner.is_std && !self.is_sound(owner) {
+        let is_known = owner.path == file.path || owner.is_std || owner.is_outline;
+
+        if !is_known && !self.is_sound(owner) {
             return None;
         }
 

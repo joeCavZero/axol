@@ -1,10 +1,15 @@
 //! `axol libs`: the libraries of a project as a tree, from what is on disk.
 
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
+use crate::bundle::AxolBundle;
 use crate::libraries::AxolLibraries;
 use crate::libraries::origin::AxolOrigin;
-use crate::project::{AxolDependency, AxolDependencySource, MANIFEST, find_project, load_project};
+use crate::project::{
+    AxolDependency, AxolDependencySource, AxolPackage, MANIFEST, find_project, library_file,
+    load_project,
+};
 
 /// Shows the libraries of the project around `cwd`. Never uses the network
 /// nor writes anything.
@@ -29,6 +34,19 @@ pub fn libs(cwd: &Path) -> Result<String, String> {
     }
 }
 
+/// ` (0.1.0)`: the version that a package of `bundle` was built with.
+fn version_of(bundle: &AxolBundle, package: &AxolPackage) -> String {
+    // It goes to a terminal, and anyone can have written it.
+    let version: String = bundle
+        .described(package)
+        .iter()
+        .flat_map(|described| described.version.chars())
+        .filter(|c| !c.is_control())
+        .collect();
+
+    format!(" ({version})")
+}
+
 struct AxolTree {
     installed: AxolLibraries,
     lines: Vec<String>,
@@ -47,6 +65,21 @@ impl AxolTree {
             } else {
                 ("├── ", "│   ")
             };
+
+            if let AxolDependencySource::Path(path) = &dependency.source
+                && let Some(file) = self
+                    .open
+                    .last()
+                    .and_then(|dir| library_file(&dir.join(path)))
+            {
+                self.add_file(
+                    &format!("{} path {path}", dependency.name),
+                    file,
+                    (&format!("{indent}{branch}"), &format!("{indent}{inner}")),
+                )?;
+
+                continue;
+            }
 
             let (mut text, dir) = match self.describe(dependency) {
                 Ok(described) => described,
@@ -85,6 +118,66 @@ impl AxolTree {
         }
 
         Ok(())
+    }
+
+    /// Adds a library that is a `.axol`, after `first`, and the ones it has inside,
+    /// after `indent`.
+    fn add_file(
+        &mut self,
+        text: &str,
+        file: Result<PathBuf, String>,
+        (first, indent): (&str, &str),
+    ) -> Result<(), String> {
+        let Ok(file) = file else {
+            self.lines.push(format!("{first}{text} (not found)"));
+            return Ok(());
+        };
+
+        let name = text.split(' ').next().unwrap_or(text);
+
+        let bundle = match AxolBundle::open_library(&file) {
+            Ok(bundle) => bundle,
+            Err(problem) => return Err(format!("library '{name}': {problem}")),
+        };
+
+        let package = bundle.package(0);
+
+        self.lines
+            .push(format!("{first}{text}{}", version_of(&bundle, &package)));
+
+        self.add_inside(&bundle, &mut vec![package], indent);
+        Ok(())
+    }
+
+    /// Adds the libraries of the last package of `open`, all of them of `bundle`.
+    fn add_inside(&mut self, bundle: &AxolBundle, open: &mut Vec<Rc<AxolPackage>>, indent: &str) {
+        let Some(package) = open.last() else {
+            return;
+        };
+
+        let libraries = bundle.dependencies(package);
+        let count = libraries.len();
+
+        for (index, (name, library)) in libraries.into_iter().enumerate() {
+            let (branch, inner) = if index + 1 == count {
+                ("└── ", "    ")
+            } else {
+                ("├── ", "│   ")
+            };
+
+            let cycle = open.iter().any(|known| known.dir == library.dir);
+            let mark = if cycle { " (cycle)" } else { "" };
+            let version = version_of(bundle, &library);
+
+            self.lines
+                .push(format!("{indent}{branch}{name}{version}{mark}"));
+
+            if !cycle {
+                open.push(library);
+                self.add_inside(bundle, open, &format!("{indent}{inner}"));
+                open.pop();
+            }
+        }
     }
 
     /// The text of a dependency of the last package of `open`, and the

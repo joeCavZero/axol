@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 /// The longest path that every Windows program accepts without `\\?\`.
 const WINDOWS_MAX_PATH: usize = 260;
@@ -37,6 +37,31 @@ pub fn shown_path(path: &Path) -> String {
     }
 }
 
+/// The path from a folder to another path, both canonical, with `/`.
+pub fn relative_path(from: &Path, to: &Path) -> Option<String> {
+    let from: Vec<Component> = from.components().collect();
+    let to: Vec<Component> = to.components().collect();
+
+    let common = from.iter().zip(&to).take_while(|(a, b)| a == b).count();
+
+    // Different drives.
+    if common == 0 {
+        return None;
+    }
+
+    let mut parts = vec![".."; from.len() - common];
+
+    for component in &to[common..] {
+        parts.push(component.as_os_str().to_str()?);
+    }
+
+    if parts.is_empty() {
+        parts.push(".");
+    }
+
+    Some(parts.join("/"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -54,6 +79,23 @@ mod tests {
             assert_eq!(
                 without_verbatim(PathBuf::from(path)),
                 PathBuf::from(expected)
+            );
+        }
+    }
+
+    #[test]
+    fn relative_paths() {
+        let cases = [
+            ("/a/b", "/a/c", "../c"),
+            ("/a/b", "/a/b/c/d", "c/d"),
+            ("/a/b/c", "/x", "../../../x"),
+            ("/a", "/a", "."),
+        ];
+
+        for (from, to, expected) in cases {
+            assert_eq!(
+                relative_path(Path::new(from), Path::new(to)).as_deref(),
+                Some(expected)
             );
         }
     }

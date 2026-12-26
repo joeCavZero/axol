@@ -1,0 +1,4 @@
+import("io") as io;
+import("/") as me;
+func main() { io:println("rich main", me:size); }
+func only_in_main() {}

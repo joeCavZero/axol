@@ -4,6 +4,7 @@
 //! name = "hello"
 //! version = "0.1.0"
 //! entry = "src/main.fire"   # optional, this by default
+//! out = "dist"              # optional, where `axol build` puts its file
 //!
 //! [dependencies]            # optional, see `dependency`
 //! util = { path = "../util" }
@@ -51,6 +52,9 @@ pub struct AxolManifest {
     pub version: String,
     /// The entry file, relative to the root.
     pub entry: String,
+
+    /// The folder for `axol build`, relative to the root.
+    pub out: Option<String>,
     pub dependencies: Vec<AxolDependency>,
 }
 
@@ -62,11 +66,13 @@ impl AxolProject {
 }
 
 /// Parses the text of an `axol.toml`. The `entry` is not checked here:
-/// `load_project` does it, since it depends on the project's files.
+/// `load_project` does it, since it depends on the project's files. Nor is
+/// `out`, which `search_project` checks: it means nothing in a library.
 pub fn parse_manifest(text: &str) -> Result<AxolManifest, String> {
     let mut name = None;
     let mut version = None;
     let mut entry = None;
+    let mut out = None;
 
     // `None` before the `[dependencies]` line.
     let mut dependencies: Option<Vec<AxolDependency>> = None;
@@ -141,10 +147,11 @@ pub fn parse_manifest(text: &str) -> Result<AxolManifest, String> {
             "name" => &mut name,
             "version" => &mut version,
             "entry" => &mut entry,
+            "out" => &mut out,
 
             _ => {
                 return Err(format!(
-                    "line {line_number}: unknown field '{key}' (fields: name, version, entry)"
+                    "line {line_number}: unknown field '{key}' (fields: name, version, entry, out)"
                 ));
             }
         };
@@ -173,6 +180,7 @@ pub fn parse_manifest(text: &str) -> Result<AxolManifest, String> {
         name,
         version,
         entry,
+        out,
         dependencies: dependencies.unwrap_or_default(),
     })
 }
@@ -245,11 +253,7 @@ fn check_entry(root: &Path, entry: &str) -> Result<(), String> {
 
     let outside = || format!("entry must be a file inside the project, got \"{entry}\"");
 
-    let inside = path
-        .components()
-        .all(|component| matches!(component, Component::Normal(_) | Component::CurDir));
-
-    if !inside {
+    if !stays_inside(path) {
         return Err(outside());
     }
 
@@ -279,6 +283,41 @@ fn check_entry(root: &Path, entry: &str) -> Result<(), String> {
         crate::project::canonicalize(&file),
     ) {
         (Ok(root), Ok(file)) if !file.starts_with(&root) => Err(outside()),
+        _ => Ok(()),
+    }
+}
+
+/// Whether a relative path never leaves the folder it starts at, symbolic links
+/// aside.
+fn stays_inside(path: &Path) -> bool {
+    path.components()
+        .all(|component| matches!(component, Component::Normal(_) | Component::CurDir))
+}
+
+/// `out` is a folder inside the project (`root`), which may not exist.
+fn check_out(root: &Path, out: &str) -> Result<(), String> {
+    let path = Path::new(out);
+
+    if out.is_empty() {
+        return Err("out must not be empty".to_string());
+    }
+
+    let outside = || format!("out must be a folder inside the project, got \"{out}\"");
+
+    if !stays_inside(path) {
+        return Err(outside());
+    }
+
+    // A symbolic link may still lead out of the project. What does not exist
+    // yet is not one.
+    let folder = root.join(path);
+
+    let real = folder
+        .ancestors()
+        .find_map(|folder| crate::project::canonicalize(folder).ok());
+
+    match (crate::project::canonicalize(root), real) {
+        (Ok(root), Some(real)) if !real.starts_with(&root) => Err(outside()),
         _ => Ok(()),
     }
 }
@@ -335,7 +374,27 @@ pub fn find_project(start: &Path) -> Result<AxolProject, String> {
 /// `axol.toml`, and an error only if there is one and it is invalid.
 pub fn search_project(start: &Path) -> Result<Option<AxolProject>, String> {
     match start.ancestors().find(|dir| dir.join(MANIFEST).is_file()) {
-        Some(dir) => load_project(dir).map(Some),
+        Some(dir) => {
+            let project = match load_project(dir) {
+                Ok(project) => project,
+                Err(problem) => return Err(problem),
+            };
+
+            let checked = match &project.manifest.out {
+                Some(out) => check_out(dir, out),
+                None => Ok(()),
+            };
+
+            match checked {
+                Ok(()) => Ok(Some(project)),
+
+                Err(problem) => Err(format!(
+                    "invalid '{}': {problem}",
+                    dir.join(MANIFEST).to_string_lossy()
+                )),
+            }
+        }
+
         None => Ok(None),
     }
 }
@@ -415,7 +474,7 @@ mod tests {
     #[test]
     fn parses_a_manifest() {
         let manifest = parse_manifest(
-            "# a project\nname = \"hello\"  # its name\nversion = \"0.1.0\"\n\nentry = \"app/start.fire\"\n",
+            "# a project\nname = \"hello\"  # its name\nversion = \"0.1.0\"\n\nentry = \"app/start.fire\"\nout = \"dist\"\n",
         )
         .unwrap();
 
@@ -425,6 +484,7 @@ mod tests {
                 name: "hello".into(),
                 version: "0.1.0".into(),
                 entry: "app/start.fire".into(),
+                out: Some("dist".into()),
                 dependencies: Vec::new(),
             }
         );
@@ -435,6 +495,7 @@ mod tests {
         let manifest = parse_manifest("name = \"a\"\nversion = \"1\"\n").unwrap();
 
         assert_eq!(manifest.entry, "src/main.fire");
+        assert_eq!(manifest.out, None);
     }
 
     #[test]
@@ -461,7 +522,7 @@ mod tests {
             ),
             (
                 "[dependencies]\nname = \"a\"",
-                "line 2: dependency 'name': expected '{ field = \"value\", ... }' (name, version and entry go before",
+                "line 2: dependency 'name': expected '{ field = \"value\", ... }' (name, version, entry and out go before",
             ),
             (
                 "[dependencies]\na = { path = \"x\" }\na = { path = \"y\" }",

@@ -181,8 +181,20 @@ fn execute_target(
     };
 
     let loaded = load_file(&mut fire, &imports, entry, &source);
+    let result = run_program(&mut fire, error_sources, entry_id, loaded);
 
-    run_program(&mut fire, error_sources, entry_id, loaded)
+    remove_extracted(&imports);
+
+    result
+}
+
+/// Deletes what `package:path` took out of the `.axol` libraries, when nothing
+/// runs anymore. A native library that is still loaded can't be deleted on
+/// Windows (see `ffi::forget_libraries`): the folder stays there.
+pub fn remove_extracted(imports: &AxolImports) {
+    // One in use can't be deleted either.
+    standard_fs::close_files();
+    imports.packages.remove_extracted();
 }
 
 /// Runs a `.axol` file.

@@ -21,7 +21,8 @@
 //! the project root, or to the current folder for a single file. The stack
 //! trace is shown only when there is more than one call.
 //!
-//! A `.axol` has no source code: the line is not shown, only where it is.
+//! A `.axol` has no source code: the line is not shown, only where it is. In a
+//! project that uses a library that is one, that goes only for its files.
 
 use std::{
     cell::RefCell,
@@ -44,7 +45,9 @@ pub struct FireErrorSources {
     files: Rc<RefCell<HashMap<usize, Option<Rc<FireSourceFile>>>>>,
     base: Rc<RefCell<Option<PathBuf>>>,
 
-    /// The files are in a `.axol`: their paths must not be read from disk.
+    /// All the files are in a `.axol`: their paths must not be read from disk. In
+    /// a project this is false, and the ones of a library that is a `.axol` are
+    /// known by `insert_functions`.
     bundled: bool,
 }
 

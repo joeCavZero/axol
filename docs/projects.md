@@ -29,7 +29,8 @@ A project can also be a library that others import: see
 [libraries.md](libraries.md).
 
 `axol build` makes one file from the whole project, `hello.axol`, that
-`axol run hello.axol` runs without the source code: see [build.md](build.md).
+`axol run hello.axol` runs without the source code. From a library it makes one that
+other projects can use: see [build.md](build.md).
 
 ## Checking without running
 
@@ -138,6 +139,7 @@ entry = "src/main.fire"
 | `name`    | yes      | the project's name                                                |
 | `version` | yes      | the project's version                                             |
 | `entry`   | no       | the entry file, relative to `axol.toml`; default `src/main.fire`  |
+| `out`     | no       | the folder where [`axol build`](build.md#where-the-file-goes) puts its file, relative to `axol.toml` and inside the project; default: next to it. Axol 0.1.1 and older refuse it |
 
 After these fields, an optional `[dependencies]` section lists the
 [libraries](libraries.md#using-a-library) the project uses. There are no

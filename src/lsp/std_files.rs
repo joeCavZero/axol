@@ -120,7 +120,7 @@ pub fn builtin_of(token: &FireToken) -> Option<&'static str> {
 }
 
 /// Where the user's programs keep what they can make again.
-fn cache_folder() -> Option<PathBuf> {
+pub(super) fn cache_folder() -> Option<PathBuf> {
     let folder = |name: &str| {
         env::var_os(name)
             .map(PathBuf::from)

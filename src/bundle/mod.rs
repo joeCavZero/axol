@@ -1,6 +1,7 @@
-//! `.axol` files: a program compiled by `axol build`, in one file, with the
-//! libraries it uses and the files of both. `axol run game.axol` runs it
-//! without the source code.
+//! `.axol` files: a program or library compiled by `axol build`, in one file,
+//! with the libraries it uses and the files of both. `axol run game.axol` runs
+//! a program without the source code, and `{ path = "libs/vec2.axol" }` in
+//! `[dependencies]` is a library without it.
 //!
 //! - `build`: makes one from a project.
 //! - `code`: a compiled file of Fire code as bytes, and back.
@@ -18,4 +19,4 @@ pub mod index;
 
 pub use build::*;
 pub use bundle::*;
-pub use index::{AXOL_EXTENSION, FORMAT};
+pub use index::{AXOL_EXTENSION, AxolBundleKind, FORMAT};

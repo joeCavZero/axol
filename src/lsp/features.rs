@@ -372,7 +372,10 @@ pub fn function_signature(file: &AxolFile, symbol: usize, has_self: bool) -> Opt
     Some(AxolSignature {
         variadic: params.last().is_some_and(|param| param.variadic),
         params: params.iter().map(|param| line(param.tokens)).collect(),
-        returns: function.returns.map(line),
+        returns: function
+            .returns
+            .filter(|hint| !file.is_inferred(*hint))
+            .map(line),
     })
 }
 
@@ -392,7 +395,7 @@ fn inferred_signature(
         .value
         .is_some_and(|value| index.import_at(value.0).is_some() && index.is_path(value));
 
-    let has_type = declared.hint.is_none()
+    let has_type = declared.hint.is_none_or(|hint| file.is_inferred(hint))
         && !is_import
         && match declared.kind {
             AxolSymbolKind::Var
@@ -408,19 +411,20 @@ fn inferred_signature(
     let hint = has_type
         .then(|| variable_type(workspace, file, symbol))
         .flatten()
-        .map(|found| type_text(workspace, at, &found));
+        .map(|found| type_text(workspace, &workspace.file, at, &found));
 
     // The value may be what the function gives: `func() { ... }()`.
     let is_whole = declared.value.is_none() || index.is_literal(symbol);
 
-    let gives =
-        declared.returns.is_none() && is_whole && function_signature(file, symbol, false).is_some();
+    let gives = declared.returns.is_none_or(|hint| file.is_inferred(hint))
+        && is_whole
+        && function_signature(file, symbol, false).is_some();
 
     let returns = gives
         .then(|| returned_type(workspace, file, symbol))
         .flatten()
         .filter(|found| !found.is_nil())
-        .map(|found| type_text(workspace, at, &found));
+        .map(|found| type_text(workspace, &workspace.file, at, &found));
 
     let mut text = signature_with(file, symbol, hint.as_deref());
 
@@ -440,6 +444,14 @@ pub fn signature(file: &Rc<AxolFile>, symbol: usize) -> String {
 fn signature_with(file: &Rc<AxolFile>, symbol: usize, inferred: Option<&str>) -> String {
     let index = &file.index;
     let declared = &index.symbols[symbol];
+    let is_written = |hint: &AxolTokens| !file.is_inferred(*hint);
+
+    let header = declared.header.map(|(start, end)| {
+        // Without the `->` either.
+        let inferred = declared.returns.filter(|hint| !is_written(hint));
+
+        (start, inferred.map_or(end, |hint| hint.0 - 1))
+    });
 
     match declared.kind {
         AxolSymbolKind::Var | AxolSymbolKind::Const | AxolSymbolKind::Field => {}
@@ -453,16 +465,19 @@ fn signature_with(file: &Rc<AxolFile>, symbol: usize, inferred: Option<&str>) ->
         | AxolSymbolKind::Type
         | AxolSymbolKind::Mod
         | AxolSymbolKind::Method => {
-            return dedented(file, declared.header.unwrap_or(declared.tokens));
+            return dedented(file, header.unwrap_or(declared.tokens));
         }
     }
 
     // One of the names of a declaration that may have more.
-    let name_end = declared.hint.map_or(declared.token + 1, |(_, end)| end);
+    let name_end = declared
+        .hint
+        .filter(is_written)
+        .map_or(declared.token + 1, |(_, end)| end);
 
     let name = with_hint(file.source((declared.token, name_end)), inferred);
 
-    let value = match (declared.header, declared.value) {
+    let value = match (header, declared.value) {
         (Some(header), _) => Some(dedented(file, header)),
 
         (None, Some(value)) if is_shown(file, declared, value) => {
@@ -503,6 +518,13 @@ fn is_shown(file: &AxolFile, symbol: &AxolSymbol, value: AxolTokens) -> bool {
         return symbol.from_as || symbol.constant;
     }
 
+    symbol.constant && is_short_literal(file, value)
+}
+
+/// Whether the value is only a literal that fits in a line with its name.
+pub(super) fn is_short_literal(file: &AxolFile, (start, end): AxolTokens) -> bool {
+    let index = &file.index;
+
     let literal = match index.token(start) {
         Some(FireToken::Minus) => start + 1,
         _ => start,
@@ -524,12 +546,9 @@ fn is_shown(file: &AxolFile, symbol: &AxolSymbol, value: AxolTokens) -> bool {
             )
         );
 
-    let text = file.source(value);
+    let text = file.source((start, end));
 
-    symbol.constant
-        && is_literal
-        && !text.contains(['\n', '\r'])
-        && text.chars().count() <= MAX_VALUE
+    is_literal && !text.contains(['\n', '\r']) && text.chars().count() <= MAX_VALUE
 }
 
 /// The text of these tokens, without the indentation of their first line in
