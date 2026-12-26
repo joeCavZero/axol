@@ -152,6 +152,17 @@ pub fn format_warning(message: &str) -> String {
     format!("{} {message}", "warning:".yellow().bold())
 }
 
+/// A warning about the code at `position`, rendered as an error is.
+pub fn format_warning_at(
+    message: &str,
+    position: FirePosition,
+    sources: &FireErrorSources,
+) -> String {
+    let report = Report::new(message.to_string(), None, Some(position), &[]);
+
+    render_as(format_warning(message), &report, sources)
+}
+
 /// Renders a Fire error: each independent error in turn, separated by a
 /// blank line, then `N errors` when there are several.
 pub fn format_fire_error_with_env(
@@ -421,7 +432,12 @@ fn header(message: &str) -> String {
 }
 
 fn render(report: &Report, sources: &FireErrorSources) -> String {
-    let mut lines = vec![header(&report.message)];
+    render_as(header(&report.message), report, sources)
+}
+
+/// `render`, with another first line.
+fn render_as(first: String, report: &Report, sources: &FireErrorSources) -> String {
+    let mut lines = vec![first];
 
     let position = match &report.position {
         Some(position) => position,

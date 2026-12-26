@@ -3,16 +3,22 @@
 `axol lsp` is a language server: an editor starts it, and while you type, before
 you save, it
 
-- shows the errors of [`axol check`](projects.md#checking-without-running);
+- shows the errors and [warnings](projects.md#warnings) of
+  [`axol check`](projects.md#checking-without-running), and [fixes](#quick-fixes)
+  some of them;
 - shows what a name is, with its [documentation](comments.md), when the mouse is
   over it (*hover*);
 - goes to where a name was declared, in another file, library or the std too (*go
   to definition*);
-- lists what the file declares (*document symbols*: the Outline of VS Code);
+- lists what the file declares (*document symbols*: the Outline of VS Code), and
+  finds a name in the whole project (*workspace symbols*: `Ctrl+T`);
+- finds where a name is used, and [renames it](#renaming) everywhere;
 - offers [what can be written next](#completion);
-- shows the [parameters of the call](#arguments) you are writing.
+- shows the [parameters of the call](#arguments) you are writing;
+- [corrects the imports](#renaming-files) when a file gets another name.
 
-Nothing of your program runs.
+None of this runs your program. In VS Code there are also
+[buttons to run it and its tests](#run-and-test), which do it when you press them.
 
 ## Setting it up
 
@@ -23,25 +29,24 @@ stdin and stdout.
 
 Two extensions: `fire-highlighting`, from the Fire repository, knows the `.fire`
 files and their colors; `axol-vscode`, from this one, starts `axol lsp`. Neither
-is in the Marketplace: you build and install them, with Node.js and npm. With the
-`fire` and `axol` repositories side by side, and starting in the folder that
-holds both:
+is in the Marketplace: you build and install them, with Node.js and npm. Here,
+`<axol>` and `<fire>` are the folders where you have each repository:
 
 ```sh
-# 1. Axol: the program is axol/target/release/axol (axol.exe on Windows)
-cd axol
+# 1. Axol: the program is <axol>/target/release/axol (axol.exe on Windows)
+cd <axol>
 cargo build --release
 
 # 2. The colors, first: the other extension needs them
-cd ../fire/fire-highlighting
+cd <fire>/fire-highlighting
 npx @vscode/vsce package --allow-missing-repository --skip-license
-code --install-extension fire-highlighting-0.1.0.vsix
+code --install-extension fire-highlighting-0.2.0.vsix
 
 # 3. The errors
-cd ../../axol/axol-vscode
+cd <axol>/axol-vscode
 npm install
 npx @vscode/vsce package --allow-missing-repository --skip-license
-code --install-extension axol-vscode-0.1.0.vsix
+code --install-extension axol-vscode-0.2.0.vsix
 ```
 
 4. If VS Code was open, run `Developer: Reload Window`. In your user settings, set
@@ -115,6 +120,10 @@ The same as `axol check`: syntax errors, names that do not exist, assignments
 to a `const`, and `import("...")` of something that is not there or can't be
 imported.
 
+It shows the same [warnings](projects.md#warnings) too: a member that a module does
+not have, and imports and local names that nothing uses, which look faded. They wait
+until the file has no syntax error.
+
 It checks after 150 ms without changes. When you save, or when the editor tells
 that files changed on disk, it checks all the open files again, so an import
 starts working when the file it names is created.
@@ -122,8 +131,8 @@ starts working when the file it names is created.
 ## Which errors it does not see
 
 - What `axol check` does not see either: wrong types, wrong numbers of
-  arguments, members a module does not have (`io:prinln`) and imports with a
-  computed path.
+  arguments, fields and methods that a value does not have (`x.nme`) and imports
+  with a computed path.
 - More than one syntax or name error in a file: the compiler stops at the first
   one. Bad imports are all shown, unless the file has an invalid token.
 - Files that are not open. `axol check` checks the whole project.
@@ -133,6 +142,23 @@ starts working when the file it names is created.
   `else` in a row, or an expression of tens of thousands of terms. The file gets
   the warning `code is nested too deeply to check in the editor`. `axol check`
   still tries, but may run out of stack.
+
+## Quick fixes
+
+With the cursor on a problem, the light bulb of VS Code (`Ctrl+.`) offers:
+
+| The problem                                | The fix                                         |
+|--------------------------------------------|-------------------------------------------------|
+| `unknown value 'math'`                     | add `import("math") as math;` after the last import. There is one for each module it may be: of the std, of the project, or a library |
+| a name or member that does not exist       | change it to a similar one: at most two letters of difference, and three suggestions |
+| `missing ';'`                              | put it where it is missing                      |
+| an import that nothing uses                | remove it, with its `///` comment               |
+
+*Organize Imports* (`Shift+Alt+O`) removes all the imports that nothing uses. It
+does not change the order of the others.
+
+Each one changes only what it says, and is not offered if it would cause another
+error. The compiler stops at the first error, so solving one may show the next.
 
 ## What it knows about names
 
@@ -145,6 +171,7 @@ other lines is still found.
 | `shapes:area`                 | the one in the module, by the imports and by other names, such as `_square:area as area;` |
 | `import("/shapes")`           | the text of the import leads to the file                 |
 | `p.x`, `p.move()`             | the field or method, if the type of `p` is known         |
+| `m.x`, if `m` is a module     | the same as `m:x`                                        |
 | `Point:{x = 1}`               | `x` is the field                                         |
 | `io:println`, `throw`, `is`   | the description of the std: [see below](#the-std)        |
 | `v.push(1)`, `"a".len()`      | the [method](methods.md), if it is known what `v` is     |
@@ -181,6 +208,7 @@ what is before the cursor:
 | Before the cursor                      | What it offers                                  |
 |----------------------------------------|-------------------------------------------------|
 | `va`                                   | the names seen from there, the ones of Axol (`import`, `throw`, `is`, `impls`) and the reserved words |
+| `ma`, where a value goes               | after all of those, the modules of the std that the file did not import, with `import("math")` next to them. The import is written too |
 | `io:`, `geo:shapes:`                   | what the module shows to other files            |
 | `p.`, if the type of `p` is known      | the fields and methods of the type, and the [methods](methods.md) of every object |
 | `x.`, if it is not                     | [everything it could be](#when-the-type-is-not-known) |
@@ -234,6 +262,101 @@ documentation and which parameter you are writing.
 - A last parameter with `...` takes all the arguments that are left.
 - It shows nothing if it is not known which function is called: `x.move(` with an
   `x` of unknown type.
+
+## Uses of a name
+
+*Find all references* looks in all the files that `axol check` would check: the
+folder of the entry file and `tests/`. For a file on its own, only in it.
+
+- Another name is another declaration: the uses of `area` do not include those of
+  `square_area` in `_square:area as square_area;`.
+- If a type and one that it extends, or that extends it, have a member with the same
+  name, it is the same member.
+- An `x.name` with an `x` of [unknown type](#what-it-knows-about-names) is not in the
+  list: it could be a member of anything.
+
+With the cursor on a name, its uses in the file are highlighted, and those that give
+it a value look different.
+
+## Renaming
+
+`F2` in VS Code (*rename symbol*) changes a declaration and all its uses in the
+project, saved or not. Comments and strings stay as they are.
+
+It tries the change in memory first, and if any name would come to mean something
+else, it changes nothing and says where the problem is:
+`'total' already exists here (src/main.fire:12)`.
+
+It refuses to rename:
+
+- what is from the std or from Axol, and the words of the language;
+- what is declared outside the project, such as in a library;
+- `self`, names that start with `__`, and the `main` of the entry file;
+- the text of an import, which is the name of a file.
+
+The new name can't be a reserved word nor start with `__`.
+
+### What it can't be sure of
+
+- **`x.name` when the type of `x` is not known.** It may be the member that you are
+  renaming, or another one with the same name. VS Code opens a preview, with these
+  uses apart, under `The type of the value is not known`, and you choose which ones to
+  change. Editors without that preview leave them as they are, and a message says how
+  many there are and where the first one is. The same goes for `m:name` when it is not
+  known which module `m` is.
+- **`impls` compares names.** `u impls Person` looks for the fields of `Person` in
+  `u`. If you rename a field of `Person`, the one in the type of `u` does not change
+  with it, and the answer may become another.
+
+A file with a syntax error is read as far as it can be understood, so a use that is
+in the middle of the broken part may be missed.
+
+Renaming a library changes the library only, and not the projects that use it.
+
+## Renaming files
+
+When a `.fire` file or a folder gets another name or place in the Explorer of VS Code,
+the `import("/...")` of the project that led to it change to the new one. VS Code asks
+first, and opens the files that changed without saving them.
+
+- An import is known by the file it leads to: `mod.fire` counts as its folder, and a
+  folder takes all that is in it.
+- The name after `as` stays the same, and so do comments and other strings.
+- The imports change even if the new place is
+  [private](projects.md#import-paths) to another folder. The error shows up there.
+- If nothing can import the new place, such as one outside `src/`, they stay as they
+  are, and a message says so.
+- `axol.toml` never changes. If the `entry` moves, a message says what to write in it.
+- An import that already failed, or with a computed path, stays the same.
+
+Other editors do it if they ask the server before renaming files
+(`workspace/willRenameFiles`).
+
+## Run and Test
+
+In VS Code there are buttons over the code:
+
+| Where                                            | Button        | What it does                  |
+|--------------------------------------------------|---------------|-------------------------------|
+| `func main` of the entry file                    | `▶ Run`       | `axol run` in the project     |
+| `func main` of a file that is in no project      | `▶ Run`       | `axol run <file>` in its folder |
+| each `func test_...` that `axol test` would run  | `▶ Test`      | `axol test --exact <file>::<function>` |
+| the top of a file with tests                     | `▶ Test file` | `axol test --exact <file>`    |
+
+- All open files are saved first.
+- They always use the same terminal: what a button started and is still running is
+  stopped.
+- They run the program of `axol.path`, without a shell, so no name of a file or folder
+  can become a command. A name with `${` in it is refused, because VS Code would
+  change it.
+- In a folder that you do not trust (*Restricted Mode*) there are no buttons, and their
+  commands do nothing.
+
+The buttons are commands of the extension, so the server only sends them
+(`textDocument/codeLens`) to an editor that asks, with
+`"runButtons": true` in `initializationOptions`. It must have two commands:
+`axol.run`, which gets the folder and the file (`null` for the project), and `axol.test`,
+which gets the folder and the name to give to `--exact`.
 
 ## The std
 

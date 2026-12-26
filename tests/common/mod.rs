@@ -3,6 +3,8 @@
 // Each test crate uses a different subset of these helpers.
 #![allow(dead_code)]
 
+pub mod editor;
+
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};

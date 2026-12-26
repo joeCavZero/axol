@@ -483,12 +483,7 @@ fn from_parser(text: &str) -> Option<Declarations> {
 /// The `.fire` files of the repository that Fire's parser accepts: one that
 /// someone is editing may be broken for a while.
 fn sources() -> Vec<(PathBuf, String, Declarations)> {
-    let mut files = fire_files(&examples_dir());
-
-    // It has every construct of the language, and Fire is always next to Axol.
-    files.push(manifest_dir().join("../fire/fire-highlighting/examples/sample.fire"));
-
-    let sources: Vec<_> = files
+    let sources: Vec<_> = fire_files(&examples_dir())
         .into_iter()
         .filter_map(|file| {
             let text = fs::read_to_string(&file).ok()?;

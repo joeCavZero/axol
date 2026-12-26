@@ -3,298 +3,18 @@
 
 mod common;
 
+use std::collections::BTreeMap;
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{Receiver, channel};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use axol::lsp::json::Json;
+use common::editor::*;
 use common::*;
 
-/// Far more than any answer takes, even for the deepest code in debug.
-const LIMIT: Duration = Duration::from_secs(60);
-
 const MAIN: &str = "func main() {}\n";
-
-/// What says where programs keep what they can make again.
-const CACHE: &str = if cfg!(windows) {
-    "LOCALAPPDATA"
-} else if cfg!(target_os = "macos") {
-    "HOME"
-} else {
-    "XDG_CACHE_HOME"
-};
-
-fn cache_dir() -> PathBuf {
-    std::env::temp_dir().join(format!("axol_lsp_cache_{}", std::process::id()))
-}
-
-struct Editor {
-    child: Child,
-    stdin: Option<ChildStdin>,
-    messages: Receiver<Json>,
-    next_id: i64,
-}
-
-impl Drop for Editor {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-impl Editor {
-    /// Starts a server, not initialized yet, in a folder with no project.
-    fn start() -> Self {
-        let mut child = Command::new(axol_bin())
-            .arg("lsp")
-            .current_dir(std::env::temp_dir())
-            // Where the files of the std go, instead of the user's.
-            .env(CACHE, cache_dir())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("failed to run axol lsp");
-
-        let stdin = child.stdin.take();
-        let mut stdout = BufReader::new(child.stdout.take().expect("child has no stdout"));
-        let (sender, messages) = channel();
-
-        // Strict: anything else in stdout breaks the test.
-        thread::spawn(move || {
-            loop {
-                let mut header = String::new();
-
-                if stdout.read_line(&mut header).expect("invalid header") == 0 {
-                    return;
-                }
-
-                let length = header
-                    .strip_prefix("Content-Length: ")
-                    .and_then(|length| length.trim_end().parse::<usize>().ok())
-                    .unwrap_or_else(|| panic!("not a header: {header:?}"));
-
-                let mut body = vec![0; length + 2];
-                stdout.read_exact(&mut body).expect("message cut short");
-                let body = String::from_utf8(body).expect("message is not UTF-8");
-                let body = body.strip_prefix("\r\n").expect("no line after the header");
-
-                if sender.send(Json::parse(body).unwrap()).is_err() {
-                    return;
-                }
-            }
-        });
-
-        Self {
-            child,
-            stdin,
-            messages,
-            next_id: 1,
-        }
-    }
-
-    fn initialized() -> Self {
-        let mut editor = Self::start();
-
-        editor.request("initialize", "{\"capabilities\":{}}");
-        editor.notify("initialized", "{}");
-        editor
-    }
-
-    fn send_raw(&mut self, body: &str) {
-        let stdin = self.stdin.as_mut().expect("stdin is closed");
-
-        write!(stdin, "Content-Length: {}\r\n\r\n{body}", body.len())
-            .and_then(|()| stdin.flush())
-            .expect("the server closed its stdin");
-    }
-
-    fn notify(&mut self, method: &str, params: &str) {
-        self.send_raw(&format!(
-            "{{\"jsonrpc\":\"2.0\",\"method\":\"{method}\",\"params\":{params}}}"
-        ));
-    }
-
-    fn receive(&self) -> Json {
-        self.messages
-            .recv_timeout(LIMIT)
-            .expect("no message from the server")
-    }
-
-    /// Sends a request and returns its answer, skipping notifications.
-    fn request(&mut self, method: &str, params: &str) -> Json {
-        let id = self.next_id;
-        self.next_id += 1;
-
-        self.send_raw(&format!(
-            "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":\"{method}\",\"params\":{params}}}"
-        ));
-
-        loop {
-            let message = self.receive();
-
-            if message.get("id") == Some(&Json::number(id)) {
-                return message;
-            }
-        }
-    }
-
-    fn assert_alive(&mut self) {
-        assert_eq!(error_code(&self.request("$/ping", "null")), "-32601");
-    }
-
-    fn open(&mut self, uri: &str, text: &str) {
-        self.notify(
-            "textDocument/didOpen",
-            &format!(
-                "{{\"textDocument\":{{\"uri\":{},\"languageId\":\"fire\",\"version\":1,\"text\":{}}}}}",
-                Json::string(uri),
-                Json::string(text)
-            ),
-        );
-    }
-
-    fn change(&mut self, uri: &str, version: i64, text: &str) {
-        self.notify(
-            "textDocument/didChange",
-            &format!(
-                "{{\"textDocument\":{{\"uri\":{},\"version\":{version}}},\"contentChanges\":[{{\"text\":{}}}]}}",
-                Json::string(uri),
-                Json::string(text)
-            ),
-        );
-    }
-
-    fn close(&mut self, uri: &str) {
-        self.notify(
-            "textDocument/didClose",
-            &format!("{{\"textDocument\":{{\"uri\":{}}}}}", Json::string(uri)),
-        );
-    }
-
-    /// The next diagnostics, which must be of `uri`.
-    fn published(&self, uri: &str) -> Published {
-        let published = self.next_published();
-
-        assert_eq!(published.uri, uri);
-        published
-    }
-
-    fn next_published(&self) -> Published {
-        let message = self.receive();
-
-        assert_eq!(
-            message.get("method").and_then(Json::as_str),
-            Some("textDocument/publishDiagnostics"),
-            "{message}"
-        );
-
-        let params = message.get("params").unwrap();
-
-        Published {
-            uri: params.get("uri").unwrap().as_str().unwrap().to_string(),
-            version: params.get("version").map(Json::to_string),
-            diagnostics: params
-                .get("diagnostics")
-                .unwrap()
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(Diagnostic::read)
-                .collect(),
-        }
-    }
-
-    /// Opens `uri` and returns its errors.
-    fn check(&mut self, uri: &str, text: &str) -> Vec<Diagnostic> {
-        self.open(uri, text);
-        self.published(uri).diagnostics
-    }
-
-    /// Waits for the server to end by itself.
-    fn exit_code(&mut self) -> Option<i32> {
-        let deadline = Instant::now() + LIMIT;
-
-        while Instant::now() < deadline {
-            if let Some(status) = self.child.try_wait().unwrap() {
-                return status.code();
-            }
-
-            thread::sleep(Duration::from_millis(10));
-        }
-
-        panic!("the server did not end");
-    }
-}
-
-#[derive(Debug)]
-struct Published {
-    uri: String,
-    version: Option<String>,
-    diagnostics: Vec<Diagnostic>,
-}
-
-#[derive(Debug, PartialEq)]
-struct Diagnostic {
-    message: String,
-    severity: String,
-
-    /// Start and end, as `line:character`.
-    range: (String, String),
-}
-
-impl Diagnostic {
-    fn read(json: &Json) -> Self {
-        let position = |name: &str| {
-            let part = |part: &str| json.at(&["range", name, part]).unwrap().to_string();
-
-            format!("{}:{}", part("line"), part("character"))
-        };
-
-        assert_eq!(json.get("source"), Some(&Json::string("axol")));
-
-        Self {
-            message: json.get("message").unwrap().as_str().unwrap().to_string(),
-            severity: json.get("severity").unwrap().to_string(),
-            range: (position("start"), position("end")),
-        }
-    }
-
-    fn at(&self) -> (&str, &str) {
-        (&self.range.0, &self.range.1)
-    }
-}
-
-fn error_code(answer: &Json) -> String {
-    answer
-        .at(&["error", "code"])
-        .unwrap_or_else(|| panic!("not an error: {answer}"))
-        .to_string()
-}
-
-/// The URI an editor sends for `path`.
-fn uri_of(path: &Path) -> String {
-    let path = path.to_string_lossy().replace('\\', "/");
-    let mut uri = String::from(if path.starts_with('/') {
-        "file://"
-    } else {
-        "file:///"
-    });
-
-    for byte in path.bytes() {
-        if byte.is_ascii_alphanumeric() || b"/-_.~".contains(&byte) {
-            uri.push(byte as char);
-        } else {
-            uri.push_str(&format!("%{byte:02X}"));
-        }
-    }
-
-    uri
-}
 
 /// A project with a correct `src/main.fire`, and the URI of `file` in it.
 fn project_with(name: &str, file: &str) -> (PathBuf, String) {
@@ -682,7 +402,7 @@ fn the_life_of_a_server() {
 
     // What it does not know, and what makes no sense.
     assert_eq!(
-        error_code(&editor.request("textDocument/rename", "{}")),
+        error_code(&editor.request("textDocument/formatting", "{}")),
         "-32601"
     );
 
@@ -2595,4 +2315,1729 @@ fn completes_everywhere() {
             });
         }
     });
+}
+
+// Renaming and uses
+// =================
+
+/// What a rename does to each file, by its path from the root (or its URI), or
+/// why it can't be done.
+type Renamed = Result<BTreeMap<String, String>, String>;
+
+impl Editor {
+    /// Asks to rename the name at the cursor of `marked`, which stays open.
+    fn ask_rename(&mut self, uri: &str, marked: &str, new: &str) -> Json {
+        let (text, position) = cursor(marked);
+
+        self.open(uri, &text);
+        self.request(
+            "textDocument/rename",
+            &format!(
+                "{{\"textDocument\":{{\"uri\":{}}},\"position\":{position},\"newName\":{}}}",
+                Json::string(uri),
+                Json::string(new)
+            ),
+        )
+    }
+
+    /// The text of a file on its own after the rename.
+    fn rename(&mut self, marked: &str, new: &str) -> Result<String, String> {
+        let uri = "untitled:rename";
+        let answer = self.ask_rename(uri, marked, new);
+        let (text, _) = cursor(marked);
+
+        changes(&answer).map(|changes| match changes.get(uri) {
+            Some(edits) => {
+                assert_eq!(changes.len(), 1, "{marked}");
+                apply(&text, edits)
+            }
+
+            None => text,
+        })
+    }
+
+    /// The files of a project that change with the rename.
+    fn rename_in(&mut self, root: &Path, file: &str, marked: &str, new: &str) -> Renamed {
+        let uri = uri_of(&root.join(file));
+        let answer = self.ask_rename(&uri, marked, new);
+        let (text, _) = cursor(marked);
+
+        changes(&answer).map(|changes| {
+            let changed = changes.into_iter().map(|(changed, edits)| {
+                let path = axol::lsp::uri::file_path(&changed).unwrap();
+                let name = path.strip_prefix(root).unwrap().to_string_lossy();
+
+                let text = if changed == uri {
+                    text.clone()
+                } else {
+                    fs::read_to_string(&path).unwrap()
+                };
+
+                (name.replace('\\', "/"), apply(&text, &edits))
+            });
+
+            changed.collect()
+        })
+    }
+}
+
+/// The edits of a `changes`, by URI, or the message of the error.
+fn changes(answer: &Json) -> Result<BTreeMap<String, Vec<Json>>, String> {
+    if let Some(problem) = answer.at(&["error", "message"]) {
+        assert_eq!(error_code(answer), "-32803");
+        return Err(problem.as_str().unwrap().to_string());
+    }
+
+    let Some(Json::Object(files)) = answer.at(&["result", "changes"]) else {
+        panic!("no changes: {answer}");
+    };
+
+    Ok(files
+        .iter()
+        .map(|(uri, edits)| (uri.clone(), edits.as_array().unwrap().to_vec()))
+        .collect())
+}
+
+/// `text` with each `«name»` as `name`, with the cursor in the one that has it, and
+/// with all of them as `new`.
+fn uses(text: &str, new: &str) -> (String, String) {
+    let mut before = String::new();
+    let mut after = String::new();
+
+    for (index, part) in text.split(['«', '»']).enumerate() {
+        before.push_str(part);
+        after.push_str(if index % 2 == 1 { new } else { part });
+    }
+
+    (before, after)
+}
+
+#[test]
+fn renames_every_use_and_nothing_else() {
+    let mut editor = Editor::initialized();
+
+    for text in [
+        // Locals and parameters.
+        "func f() {\n    var «a‸» = 1;\n    «a» += «a»;\n    return «a»;\n}\nfunc g(a) { return a; }",
+        "func f(«a», b) { return «‸a» + b; }\nconst a = 1;",
+        "func f(«a‸»: int) { «a» = 2; g(«a»); }\nfunc g(a) {}",
+        "func f() { for each i, «v‸» in [1] { i + «v»; } var v = 1; return v; }",
+        "func f() { for (var «i‸» = 0; «i» < 3; «i»++) { «i»; } }",
+        // One inside another.
+        "func f() { var «a‸» = 1; { var a = 2; a; } «a»; }",
+        "func f() { var a = 1; { var «a‸» = 2; «a»; } a; }",
+        // One after another: the second does not see itself in its value.
+        "func f() { var «a‸» = 1; var a = «a»; a; }",
+        "func f() { var a = 1; var «a‸» = a; «a»; }",
+        // A function does not see the names around it.
+        "const «a‸» = 1;\nfunc f() { var g = func() { return «a»; }; var a = 2; a; }",
+        "func f() { var «a‸» = 1; var g = func(a) { return a; }; «a»; }",
+        // Functions, operations, types and modules, before and after.
+        "func g() { «f»(1); [1].maps(«f»); }\nfunc «f‸»(x) {}",
+        "oper «plus‸»(a, b) { return a; }\nfunc f(a, b) { return a «plus» b; }",
+        "type «P‸» { func __new() { return «P»:{}; } }\ntype Q: «P» {}\n\
+         func f(a: vec[«P»]) -> «P»|nil { return a as «P»; }",
+        "mod «m‸» { var x = 1; }\nfunc f() { return «m»:x; }",
+        "mod m { var «x‸» = 1; var y = 2; }\nfunc f(p) { m:«x» = m:y; return m.«x»; }\nconst x = m:«x»;",
+        // Fields and methods.
+        "type P { var «x‸»: int; func get(self) { return self.«x»; } }\n\
+         func f(p: P) { p.«x» = 1; const x = P:{«x» = 2}; x.«x»; return {x = 1}; }",
+        "type P { func «move‸»(self) { self.«move»(); } }\nfunc f(p: P) { p.«move»(); move(); }\nfunc move() {}",
+        "type P { var x; }\ntype Q { var «x‸»; }\nfunc f(p: P, q: Q) { p.x; q.«x»; }",
+        // Another name is another declaration.
+        "mod m { func «area‸»() {} }\nm:«area» as size;\nfunc f() { size(); }",
+        "mod m { func area() {} }\nm:area as «size‸»;\nfunc f() { «size»(); m:area(); }",
+        "import(\"math\") as «math‸»;\nfunc f() { return «math»:pi; }",
+        "func f() { 1 as «n‸»; return «n» as int; }",
+        // What is not code.
+        "const «a‸» = 1; // a\nconst b = \"a\" .. «a»; /* a */",
+        // After characters of two units and of more than one byte.
+        "func f(«é‸») { return \"é😀\" .. «é» .. \"😀\" .. «é»; }",
+        // With an error in the file.
+        "func f() { var «a‸» = 1\n    return g(«a»\n}\nfunc h(a) { return a +; }",
+        "const «a‸» = 1;\r\nconst b = «a»;\r\n",
+    ] {
+        let (marked, expected) = uses(text, "other");
+
+        assert_eq!(editor.rename(&marked, "other"), Ok(expected), "{text}");
+    }
+
+    // The same name changes nothing.
+    let text = "const a‸ = 1;";
+    assert_eq!(editor.rename(text, "a"), Ok("const a = 1;".to_string()));
+}
+
+/// Of a type and what it extends, the members with the same name are one.
+#[test]
+fn renames_inherited_members() {
+    let mut editor = Editor::initialized();
+
+    let text = "type A { func «go»(self) {} var x; }\n\
+                type B: A { func «go»(self) {} func x(self) {} }\n\
+                type C: B {}\n\
+                type D: C { func «go»(self) { self.«go»(); } }\n\
+                type Other { func go(self) {} }\n\
+                func f(a: A, c: C, d: D, o: Other) { a.«go»(); c.«go»(); d.«go»(); o.go(); }\n";
+
+    let (before, after) = uses(text, "run");
+
+    // From each declaration, and from a use.
+    for (at, _) in text.match_indices("«go»") {
+        let before_it = uses(&text[..at], "run").0.len();
+        let mut marked = before.clone();
+        marked.insert(before_it, CURSOR);
+
+        assert_eq!(editor.rename(&marked, "run"), Ok(after.clone()), "{marked}");
+    }
+
+    // `C` has both in one, although neither extends the other.
+    let (marked, expected) = uses(
+        "type A { var «x‸»; }\ntype B { var «x»; }\ntype C: A, B {}\ntype D: E { var x; }\ntype E {}\ntype F: E { var x; }",
+        "y",
+    );
+    assert_eq!(editor.rename(&marked, "y"), Ok(expected));
+}
+
+const AREA: &str = "func area(side) { return side; }\nvar count = 0;\nfunc _hidden() {}\n";
+
+fn areas(name: &str) -> PathBuf {
+    let root = write_project(
+        name,
+        &[
+            (
+                "src/main.fire",
+                "import(\"/shapes\") as shapes;\nfunc main() { shapes:square_area(1); area(); }\nfunc area() {}\n",
+            ),
+            (
+                "src/shapes/mod.fire",
+                "import(\"/shapes/square\") as _square;\n_square:area as square_area;\n_square:area(2);\n",
+            ),
+            ("src/shapes/square.fire", AREA),
+            (
+                "tests/deep/a.fire",
+                "import(\"/shapes/square\"):area as first;\nimport(\"/shapes/square\") as s;\nfunc test_a() { s:area(1); first(1); }\n",
+            ),
+        ],
+    );
+
+    axol::project::canonicalize(root).unwrap()
+}
+
+#[test]
+fn renames_in_all_the_files_of_the_project() {
+    let mut editor = Editor::initialized();
+    let root = areas("rename-files");
+
+    let marked = AREA.replacen("area", "ar‸ea", 1);
+    let changed = editor
+        .rename_in(&root, "src/shapes/square.fire", &marked, "size")
+        .unwrap();
+
+    let expected = [
+        (
+            "src/shapes/mod.fire",
+            "import(\"/shapes/square\") as _square;\n_square:size as square_area;\n_square:size(2);\n",
+        ),
+        ("src/shapes/square.fire", &AREA.replacen("area", "size", 1)),
+        (
+            "tests/deep/a.fire",
+            "import(\"/shapes/square\"):size as first;\nimport(\"/shapes/square\") as s;\nfunc test_a() { s:size(1); first(1); }\n",
+        ),
+    ];
+
+    let expected = expected.map(|(file, text)| (file.to_string(), text.to_string()));
+    assert_eq!(changed, BTreeMap::from(expected));
+
+    // The other name, from where it is used.
+    let marked = "import(\"/shapes\") as shapes;\nfunc main() { shapes:‸square_area(1); }\n";
+    let changed = editor
+        .rename_in(&root, "src/main.fire", marked, "size")
+        .unwrap();
+
+    assert_eq!(
+        changed.keys().collect::<Vec<_>>(),
+        ["src/main.fire", "src/shapes/mod.fire"]
+    );
+    assert!(changed["src/shapes/mod.fire"].contains("_square:area as size;"));
+
+    // What the editor has wins over the disk, although it was not saved.
+    let module = uri_of(&root.join("src/shapes/mod.fire"));
+    editor.open(&module, "\n\nimport(\"/shapes/square\"):area as other;\n");
+
+    let answer = editor.ask_rename(
+        &uri_of(&root.join("src/shapes/square.fire")),
+        &AREA.replacen("area", "ar‸ea", 1),
+        "size",
+    );
+    let edits = &changes(&answer).unwrap()[&module];
+
+    assert_eq!(edits.len(), 1);
+    assert_eq!(range_text(edits[0].get("range").unwrap()), "2:25-29");
+}
+
+#[test]
+fn renames_that_are_refused() {
+    let mut editor = Editor::initialized();
+    let here = |line: usize| format!("'other' already exists here (untitled:rename:{line})");
+
+    for (marked, expected) in [
+        // What has no other name.
+        ("func ‸main() {}", "'main' is where the program starts"),
+        ("func f() { ‸throw(1); }", "'throw' is part of Axol"),
+        (
+            "import(\"io\") as io;\nfunc f() { io:prin‸tln(); }",
+            "'println' is part of Axol",
+        ),
+        ("func f() { [1].‸len(); }", "'len' is part of Axol"),
+        (
+            "type T { func f(self) { se‸lf; } }",
+            "'self' is the name that the object of a method always has",
+        ),
+        (
+            "type T { func __‸new() {} }",
+            "'__new' has a meaning for Fire, with this name",
+        ),
+        ("‸func f() {}", "'func' is a word of the language"),
+        (
+            "func f() { for e‸ach a in [1] {} }",
+            "'each' is a word of the language",
+        ),
+        ("func f(a: in‸t) {}", "'int' is a word of the language"),
+        (
+            "import(\"i‸o\") as io;",
+            "this is the name of a file or module, not of a declaration",
+        ),
+        ("const a = \"b‸c\";", "there is no name here"),
+        ("// a‸b\n", "there is no name here"),
+        ("func f() { 1 ‸ + 2; }", "there is no name here"),
+        (
+            "func f() { n‸ope; }",
+            "it is not known where 'nope' is declared",
+        ),
+        (
+            "func f(a) { a.x‸; }",
+            "the type of the value is not known, so it can't be told which 'x' this is: rename it where it is declared",
+        ),
+        // A name that is not free, in the same place.
+        ("const ‸a = 1;\nvar other = 2;", &here(2)),
+        ("func f(‸a, other) {}", &here(1)),
+        ("func f(other) {\n    var ‸a;\n}", &here(1)),
+        ("mod m {\n    var ‸a;\n    func other() {}\n}", &here(3)),
+        (
+            "type T {\n    var ‸a;\n    func other(self) {}\n}",
+            &here(3),
+        ),
+        // In another one, where one of them would hide the other.
+        (
+            "const ‸a = 1;\nfunc f() {\n    var other = 2;\n    a;\n}",
+            &here(3),
+        ),
+        (
+            "const other = 1;\nfunc f() {\n    var ‸a = 2;\n    other;\n}",
+            &here(1),
+        ),
+        (
+            "func f() {\n    var ‸a;\n    {\n        var other;\n        a;\n    }\n}",
+            &here(4),
+        ),
+        // A member that the type gets from another, or gives to it.
+        (
+            "type A { var ‸a; }\ntype B: A {\n    var other;\n}",
+            &here(3),
+        ),
+        (
+            "type A { var other; }\ntype B: A {\n    var ‸a;\n}",
+            &here(1),
+        ),
+        (
+            "type A { var ‸a; }\ntype B { var other; }\ntype C: A, B {}",
+            &here(2),
+        ),
+    ] {
+        assert_eq!(
+            editor.rename(marked, "other"),
+            Err(expected.to_string()),
+            "{marked}"
+        );
+    }
+
+    // A name of Axol that is used there.
+    assert_eq!(
+        editor.rename("const ‸a = 1;\nfunc f() {\n    throw(1);\n}", "throw"),
+        Err("'throw' already exists here (untitled:rename:3)".to_string())
+    );
+
+    // One that hides nothing.
+    for marked in [
+        "const other = 1;\nfunc f() { var ‸a = 2; a; }",
+        "func f() { var ‸a; a; { var other; other; } }",
+        "func f(‸a) { a; }\nfunc g(other) { other; }",
+    ] {
+        assert!(editor.rename(marked, "other").is_ok(), "{marked}");
+    }
+
+    for (new, expected) in [
+        ("", "'' is not a valid name"),
+        ("a b", "'a b' is not a valid name"),
+        (" b", "' b' is not a valid name"),
+        ("b;", "'b;' is not a valid name"),
+        ("1b", "'1b' is not a valid name"),
+        ("\"b\"", "'\"b\"' is not a valid name"),
+        ("b//", "'b//' is not a valid name"),
+        ("var", "'var' is a word of the language"),
+        ("true", "'true' is a word of the language"),
+        ("import", "'import' already has a meaning in the language"),
+        ("in", "'in' already has a meaning in the language"),
+        (
+            "__b",
+            "'__b' can't be used: names that start with '__' are the ones Fire calls",
+        ),
+    ] {
+        assert_eq!(
+            editor.rename("const ‸a = 1;", new),
+            Err(expected.to_string()),
+            "{new}"
+        );
+    }
+}
+
+#[test]
+fn renames_that_are_refused_in_a_project() {
+    let mut editor = Editor::initialized();
+    let root = areas("rename-refused");
+    let square = "src/shapes/square.fire";
+
+    let mut refused = |file: &str, marked: &str, new: &str| {
+        editor.rename_in(&root, file, marked, new).unwrap_err()
+    };
+
+    // The other files would not see it.
+    let marked = AREA.replacen("area", "ar‸ea", 1);
+    assert_eq!(
+        refused(square, &marked, "_area"),
+        "'_area' would not be seen here (src/shapes/mod.fire:2)"
+    );
+
+    assert_eq!(
+        refused(square, &marked, "count"),
+        "'count' already exists here (src/shapes/square.fire:2)"
+    );
+
+    assert_eq!(
+        refused("src/main.fire", "func m‸ain() {}", "other"),
+        "'main' is where the program starts"
+    );
+
+    // Of a library, by both ways.
+    write_file(
+        &root,
+        "lib/axol.toml",
+        "name = \"lib\"\nversion = \"0.1.0\"\n",
+    );
+    write_file(
+        &root,
+        "lib/src/mod.fire",
+        "type Base { var x; }\nfunc run() {}\n",
+    );
+    write_file(
+        &root,
+        "axol.toml",
+        "name = \"a\"\nversion = \"0.1.0\"\n[dependencies]\nlib = { path = \"lib\" }\n",
+    );
+
+    for marked in [
+        "import(\"@lib\") as lib;\nfunc f() { lib:ru‸n(); }",
+        // It is also the one of the library.
+        "import(\"@lib\") as lib;\ntype T: lib:Base { var x‸; }",
+    ] {
+        let problem = refused("src/b.fire", marked, "other");
+
+        assert!(
+            problem.contains("is declared outside the project, in '"),
+            "{problem}"
+        );
+    }
+
+    write_file(&root, ".axol/git/x/src/a.fire", "");
+    assert_eq!(
+        refused(".axol/git/x/src/a.fire", "const ‸a = 1;", "b"),
+        "'a' is declared in a library that was downloaded"
+    );
+
+    // Without its rules, the other files are not known.
+    write_file(&root, "axol.toml", "nope");
+    let problem = refused(square, &marked, "size");
+    assert!(problem.contains("axol.toml"), "{problem}");
+}
+
+/// The range of the name, or the message.
+#[test]
+fn prepares_a_rename() {
+    let mut editor = Editor::initialized();
+
+    for (marked, expected) in [
+        ("const é = \"😀\" .. ab‸c;\nvar abc;", Ok("0:18-21")),
+        ("const é = \"😀\" .. abc‸;\nvar abc;", Ok("0:18-21")),
+        ("func ‸main() {}", Err("'main' is where the program starts")),
+        ("v‸ar a;", Err("'var' is a word of the language")),
+    ] {
+        let (text, position) = cursor(marked);
+        editor.open("untitled:a", &text);
+
+        let answer = editor.request(
+            "textDocument/prepareRename",
+            &format!("{{\"textDocument\":{{\"uri\":\"untitled:a\"}},\"position\":{position}}}"),
+        );
+
+        match expected {
+            Ok(range) => assert_eq!(range_text(answer.get("result").unwrap()), range),
+
+            Err(problem) => {
+                assert_eq!(error_code(&answer), "-32803");
+                assert_eq!(
+                    answer.at(&["error", "message"]),
+                    Some(&Json::string(problem))
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn uses_of_a_value_that_is_not_known() {
+    let marked = "type P { var ‸x; }\nfunc f(p: P, other) {\n    p.x;\n    other.x;\n    other:{x = 1};\n    other:x;\n    \"\".x;\n}\n";
+
+    // The editor asks the person.
+    let mut editor = Editor::with(
+        "{\"workspace\":{\"workspaceEdit\":{\"documentChanges\":true,\"changeAnnotationSupport\":{\"groupsOnLabel\":true}}}}",
+    );
+
+    let answer = editor.ask_rename("untitled:a", marked, "y");
+    let result = answer.get("result").unwrap();
+
+    let [file] = result.get("documentChanges").unwrap().as_array().unwrap() else {
+        panic!("not one file: {answer}");
+    };
+
+    assert_eq!(
+        file.get("textDocument").unwrap().to_string(),
+        "{\"uri\":\"untitled:a\",\"version\":1}"
+    );
+
+    let found: Vec<(String, bool)> = file
+        .get("edits")
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|edit| {
+            let annotation = edit.get("annotationId");
+
+            if let Some(id) = annotation {
+                assert_eq!(
+                    result
+                        .at(&["changeAnnotations", id.as_str().unwrap()])
+                        .unwrap()
+                        .to_string(),
+                    "{\"label\":\"The type of the value is not known\",\"needsConfirmation\":true}"
+                );
+            }
+
+            (range_text(edit.get("range").unwrap()), annotation.is_some())
+        })
+        .collect();
+
+    assert_eq!(
+        found,
+        [
+            ("0:13-14".to_string(), false),
+            ("2:6-7".to_string(), false),
+            ("3:10-11".to_string(), true),
+            ("4:11-12".to_string(), true),
+        ]
+    );
+
+    // It can't ask: only what is certain changes, and the person is told.
+    for capabilities in [
+        "{}",
+        "{\"workspace\":{\"workspaceEdit\":{\"changeAnnotationSupport\":{}}}}",
+    ] {
+        let mut editor = Editor::with(capabilities);
+        let answer = editor.ask_rename("untitled:a", marked, "y");
+
+        assert_eq!(changes(&answer).unwrap()["untitled:a"].len(), 2);
+
+        let message = loop {
+            let message = editor.receive();
+
+            if message.get("method") == Some(&Json::string("window/showMessage")) {
+                break message;
+            }
+        };
+
+        assert_eq!(
+            message.at(&["params", "message"]),
+            Some(&Json::string(
+                "2 uses were not renamed, because the type of the value is not known: see untitled:a:4"
+            ))
+        );
+    }
+}
+
+#[test]
+fn finds_the_uses_of_a_name() {
+    let mut editor = Editor::initialized();
+    let root = areas("references");
+    let uri = uri_of(&root.join("src/shapes/square.fire"));
+    let (text, position) = cursor(&AREA.replacen("area", "ar‸ea", 1));
+
+    editor.open(&uri, &text);
+
+    let mut found = |uri: &str, position: &str, with_declaration: bool| -> Vec<String> {
+        let answer = editor.request(
+            "textDocument/references",
+            &format!(
+                "{{\"textDocument\":{{\"uri\":{}}},\"position\":{position},\"context\":{{\"includeDeclaration\":{with_declaration}}}}}",
+                Json::string(uri)
+            ),
+        );
+
+        let locations = answer.get("result").unwrap().as_array().unwrap();
+
+        locations
+            .iter()
+            .map(|location| {
+                let uri = location.get("uri").unwrap().as_str().unwrap();
+                let name = uri.rsplit('/').next().unwrap();
+
+                format!("{name} {}", range_text(location.get("range").unwrap()))
+            })
+            .collect()
+    };
+
+    let uses = [
+        "mod.fire 1:8-12",
+        "mod.fire 2:8-12",
+        "a.fire 0:25-29",
+        "a.fire 2:18-22",
+    ];
+
+    assert_eq!(found(&uri, &position, false), uses);
+    assert_eq!(
+        found(&uri, &position, true),
+        [&["square.fire 0:5-9"], &uses[..]].concat()
+    );
+
+    // Something of the std, and what is not certain.
+    let text =
+        "import(\"io\") as io;\ntype T { var print; }\nfunc f(a) { io:print(1); a.print; }\n";
+    editor.open("untitled:std", text);
+
+    let mut found = |position: &str, with_declaration: bool| -> usize {
+        let answer = editor.request(
+            "textDocument/references",
+            &format!(
+                "{{\"textDocument\":{{\"uri\":\"untitled:std\"}},\"position\":{position},\"context\":{{\"includeDeclaration\":{with_declaration}}}}}"
+            ),
+        );
+
+        answer.get("result").unwrap().as_array().unwrap().len()
+    };
+
+    assert_eq!(found("{\"line\":2,\"character\":16}", false), 1);
+    assert_eq!(found("{\"line\":2,\"character\":16}", true), 2);
+    assert_eq!(found("{\"line\":1,\"character\":14}", true), 1);
+}
+
+#[test]
+fn highlights_reading_and_writing() {
+    let mut editor = Editor::initialized();
+
+    for (marked, expected) in [
+        (
+            "func f() { var ‸a = 1; a = a + 1; a++; g(a); }",
+            &["15-16 3", "22-23 3", "26-27 2", "33-34 3", "40-41 2"][..],
+        ),
+        (
+            "type T { var ‸x; }\nfunc f(t: T) { t.x = t.x; T:{x = 1}; }",
+            &["13-14 3", "17-18 3", "23-24 2", "29-30 3"],
+        ),
+        ("func f(a) { a.x‸; }", &[]),
+    ] {
+        let answer = editor.ask("documentHighlight", "untitled:a", marked);
+
+        let found: Vec<String> = answer
+            .as_array()
+            .unwrap_or_default()
+            .iter()
+            .map(|use_| {
+                let range = range_text(use_.get("range").unwrap());
+                let (_, columns) = range.split_once(':').unwrap();
+
+                format!("{columns} {}", use_.get("kind").unwrap())
+            })
+            .collect();
+
+        assert_eq!(found, expected, "{marked}");
+    }
+}
+
+#[test]
+fn finds_the_symbols_of_the_project() {
+    let root = areas("symbols");
+
+    let search = |editor: &mut Editor, query: &str| -> Vec<String> {
+        let answer = editor.request("workspace/symbol", &format!("{{\"query\":\"{query}\"}}"));
+
+        answer
+            .get("result")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|symbol| {
+                let text = |names: &[&str]| symbol.at(names).unwrap().as_str().unwrap();
+                let uri = text(&["location", "uri"]);
+
+                format!(
+                    "{} {}{}",
+                    text(&["name"]),
+                    uri.rsplit('/').next().unwrap(),
+                    symbol
+                        .get("containerName")
+                        .map(|owner| format!(" {}", owner.as_str().unwrap()))
+                        .unwrap_or_default()
+                )
+            })
+            .collect()
+    };
+
+    // By an open file, whose text in the editor counts.
+    let mut editor = Editor::initialized();
+    assert_eq!(search(&mut editor, "area"), [""; 0]);
+
+    editor.open(
+        &uri_of(&root.join("src/main.fire")),
+        "type Areas { var bigArea; func f(area) { var area; } }\n",
+    );
+
+    assert_eq!(
+        search(&mut editor, "aReA"),
+        [
+            "area square.fire",
+            "Areas main.fire",
+            "bigArea main.fire Areas",
+            "square_area mod.fire",
+        ]
+    );
+
+    editor.open("untitled:a", &"var area;\n".repeat(300));
+    assert_eq!(search(&mut editor, "").len(), 200);
+
+    // By the folder, with no open file.
+    for (name, value) in [
+        ("rootUri", Json::string(uri_of(&root)).to_string()),
+        (
+            "workspaceFolders",
+            format!(
+                "[{{\"uri\":{},\"name\":\"a\"}}]",
+                Json::string(uri_of(&root))
+            ),
+        ),
+    ] {
+        let mut editor = Editor::start();
+
+        editor.request(
+            "initialize",
+            &format!("{{\"capabilities\":{{}},\"{name}\":{value}}}"),
+        );
+
+        assert_eq!(
+            search(&mut editor, "area"),
+            ["area main.fire", "area square.fire", "square_area mod.fire"]
+        );
+    }
+}
+
+/// Each use has a limit of its own: none is missing in a big project.
+#[test]
+fn finds_all_the_uses_in_a_big_project() {
+    let mut editor = Editor::initialized();
+    let root = areas("references-big");
+    let user = format!(
+        "import(\"/shapes/square\") as s;\nfunc f() {{\n{}}}\n",
+        "    s:area(1);\n".repeat(500)
+    );
+
+    let files: Vec<String> = (0..8).map(|n| format!("src/shapes/f{n}.fire")).collect();
+
+    for file in &files {
+        write_file(&root, file, &user);
+    }
+
+    let marked = AREA.replacen("area", "ar‸ea", 1);
+    let changed = editor
+        .rename_in(&root, "src/shapes/square.fire", &marked, "size")
+        .unwrap();
+
+    for file in &files {
+        assert_eq!(changed[file], user.replace("area", "size"));
+    }
+}
+
+// Warnings and fixes
+// ==================
+
+#[test]
+fn warnings_in_the_editor() {
+    let mut editor = Editor::initialized();
+    let uri = "untitled:warnings";
+
+    let found = editor.check_all(
+        uri,
+        "import(\"io\") as io;\nimport(\"math\") as é;\nfunc f() {\n    \"😀\"; io:prinln(1);\n    var x = 1;\n}\n",
+    );
+
+    let shown: Vec<_> = found
+        .iter()
+        .map(|found| {
+            assert_eq!(found.severity, "2");
+            (found.message.as_str(), found.at(), found.is_unused)
+        })
+        .collect();
+
+    assert_eq!(
+        shown,
+        [
+            ("'é' is imported but never used", ("1:0", "1:20"), true),
+            (
+                "'io' has no 'prinln'; did you mean 'println'?",
+                ("3:13", "3:19"),
+                false
+            ),
+            ("'x' is never used", ("4:8", "4:9"), true),
+        ]
+    );
+
+    // With an error of another kind they are still there, but not when the file
+    // is being written.
+    let found = editor.check_all(uri, "func f() { var x = nope; }\n");
+    assert_eq!(found.len(), 2, "{found:?}");
+
+    let found = editor.check_all(uri, "func f() { var x = 1; \n");
+    assert_eq!(found.len(), 1, "{found:?}");
+
+    // What the editor has of another file wins.
+    let root = areas("warnings-unsaved");
+    let user = uri_of(&root.join("src/shapes/user.fire"));
+    let square = uri_of(&root.join("src/shapes/square.fire"));
+    let text = "import(\"/shapes/square\") as s;\nfunc f() { s:fresh; s:area; }\n";
+
+    assert_eq!(editor.check(&user, text).len(), 1);
+    assert_eq!(editor.check(&square, "const fresh = 1;\n"), []);
+
+    let found = editor.check(&user, text);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].message, "'s' has no 'area'");
+
+    // One with an error may have anything.
+    editor.check(&square, "const fresh = 1\n");
+    assert_eq!(editor.check(&user, text), []);
+}
+
+impl Editor {
+    /// What can be done at the cursor, as the title and the text after it. Each one
+    /// solves its problem and makes no other.
+    fn fixes(&mut self, uri: &str, marked: &str, only: &str) -> Vec<(String, String)> {
+        let (text, position) = cursor(marked);
+        let before = self.check_all(uri, &text);
+
+        let answer = self.request(
+            "textDocument/codeAction",
+            &format!(
+                "{{\"textDocument\":{{\"uri\":{}}},\"range\":{{\"start\":{position},\"end\":{position}}},\
+                 \"context\":{{\"diagnostics\":[]{only}}}}}",
+                Json::string(uri)
+            ),
+        );
+
+        let actions = answer.get("result").unwrap().as_array().unwrap().to_vec();
+
+        actions
+            .iter()
+            .map(|action| {
+                let title = action.get("title").unwrap().as_str().unwrap();
+
+                let edits = action.at(&["edit", "changes", uri]).unwrap();
+                let after = apply(&text, edits.as_array().unwrap());
+
+                let solved: Vec<String> = action
+                    .get("diagnostics")
+                    .and_then(Json::as_array)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|problem| Diagnostic::read(problem).message)
+                    .collect();
+
+                let count = |found: &[Diagnostic], message: &str| {
+                    found
+                        .iter()
+                        .filter(|found| found.message == message)
+                        .count()
+                };
+
+                let left = self.check_all(uri, &after);
+
+                for message in &solved {
+                    assert!(count(&left, message) < count(&before, message), "{after}");
+                }
+
+                for problem in &left {
+                    let message = &problem.message;
+
+                    assert!(
+                        count(&left, message) <= count(&before, message),
+                        "{message}\n{after}"
+                    );
+                }
+
+                (title.to_string(), after)
+            })
+            .collect()
+    }
+}
+
+#[test]
+fn fixes_of_each_problem() {
+    let mut editor = Editor::initialized();
+    let uri = "untitled:fixes";
+
+    let all: &[(&str, &[(&str, &str)])] = &[
+        // A module that was not imported.
+        (
+            "import(\"io\") as io;\n\nfunc f() { io:println(ma‸th:pi); }\n",
+            &[(
+                "Add import(\"math\") as math;",
+                "import(\"io\") as io;\nimport(\"math\") as math;\n\nfunc f() { io:println(math:pi); }\n",
+            )],
+        ),
+        (
+            "import(\"io\") as io; // Shows.\r\nfunc f() { io:println(math‸:pi); }\r\n",
+            &[(
+                "Add import(\"math\") as math;",
+                "import(\"io\") as io; // Shows.\r\nimport(\"math\") as math;\r\nfunc f() { io:println(math:pi); }\r\n",
+            )],
+        ),
+        (
+            "func f() { return ‸math:pi; }",
+            &[(
+                "Add import(\"math\") as math;",
+                "import(\"math\") as math;\n\nfunc f() { return math:pi; }",
+            )],
+        ),
+        (
+            "//! About the file.\n//! More.\n\n/// F.\nfunc f() { return ‸math:pi; }",
+            &[(
+                "Add import(\"math\") as math;",
+                "//! About the file.\n//! More.\n\nimport(\"math\") as math;\n\n/// F.\nfunc f() { return math:pi; }",
+            )],
+        ),
+        // At the top, the import has to come before.
+        (
+            "const x = ‸math:pi;\nimport(\"io\") as io;\nfunc f() { io:println(x); }",
+            &[(
+                "Add import(\"math\") as math;",
+                "import(\"math\") as math;\n\nconst x = math:pi;\nimport(\"io\") as io;\nfunc f() { io:println(x); }",
+            )],
+        ),
+        // Another in the same line, which is a function.
+        (
+            "import(\"io\") as io; func f() {\n    io:println(‸math:pi);\n}",
+            &[(
+                "Add import(\"math\") as math;",
+                "import(\"io\") as io;\nimport(\"math\") as math; func f() {\n    io:println(math:pi);\n}",
+            )],
+        ),
+        // Similar names, the closest first.
+        (
+            "func f(count, counts) { return c‸ont; }",
+            &[
+                (
+                    "Change to 'count'",
+                    "func f(count, counts) { return count; }",
+                ),
+                (
+                    "Change to 'counts'",
+                    "func f(count, counts) { return counts; }",
+                ),
+            ],
+        ),
+        (
+            "func f(abca, abcb, abcc, abcd) { return ‸abc; }",
+            &[
+                (
+                    "Change to 'abca'",
+                    "func f(abca, abcb, abcc, abcd) { return abca; }",
+                ),
+                (
+                    "Change to 'abcb'",
+                    "func f(abca, abcb, abcc, abcd) { return abcb; }",
+                ),
+                (
+                    "Change to 'abcc'",
+                    "func f(abca, abcb, abcc, abcd) { return abcc; }",
+                ),
+            ],
+        ),
+        (
+            "func f() { thro‸(1); }",
+            &[("Change to 'throw'", "func f() { throw(1); }")],
+        ),
+        ("func f(count) { return ‸something; }", &[]),
+        ("func f(ab) { return ‸x; }", &[]),
+        // A constant can't be assigned to, nor can a module.
+        (
+            "func f() { const count = 1; ‸cont = 2; return count; }",
+            &[],
+        ),
+        ("func f() { ‸math = 2; }", &[]),
+        (
+            "func f() { var count = 1; ‸cont = 2; return count; }",
+            &[(
+                "Change to 'count'",
+                "func f() { var count = 1; count = 2; return count; }",
+            )],
+        ),
+        // Members.
+        (
+            "import(\"io\") as io;\nfunc f() { io:prin‸ln(1); }",
+            &[
+                (
+                    "Change to 'println'",
+                    "import(\"io\") as io;\nfunc f() { io:println(1); }",
+                ),
+                (
+                    "Change to 'eprintln'",
+                    "import(\"io\") as io;\nfunc f() { io:eprintln(1); }",
+                ),
+                (
+                    "Change to 'print'",
+                    "import(\"io\") as io;\nfunc f() { io:print(1); }",
+                ),
+            ],
+        ),
+        // The missing `;`.
+        (
+            "func f() {\n    var é = \"😀‸\"\n    return é;\n}",
+            &[(
+                "Add the missing ';'",
+                "func f() {\n    var é = \"😀\";\n    return é;\n}",
+            )],
+        ),
+        (
+            "func f() { return 1‸ }",
+            &[("Add the missing ';'", "func f() { return 1; }")],
+        ),
+        ("const a = 1‸", &[("Add the missing ';'", "const a = 1;")]),
+        (
+            "import(\"io\") as io‸\nfunc f() { io:println(1); }",
+            &[(
+                "Add the missing ';'",
+                "import(\"io\") as io;\nfunc f() { io:println(1); }",
+            )],
+        ),
+        // Imports that nothing uses.
+        (
+            "// First.\n\n/// The io.\n/// Of the std.\nimport(\"io\") as i‸o; // Shows.\nfunc f() {}\n",
+            &[("Remove the unused import", "// First.\n\nfunc f() {}\n")],
+        ),
+        (
+            "func f() {\r\n    const io = ‸import(\"io\");\r\n    return 1;\r\n}\r\n",
+            &[(
+                "Remove the unused import",
+                "func f() {\r\n    return 1;\r\n}\r\n",
+            )],
+        ),
+        (
+            "import(\"io\") as ‸io; func f() {}",
+            &[("Remove the unused import", "func f() {}")],
+        ),
+        (
+            "func f() {} import(\"io\") as ‸io;\n",
+            &[("Remove the unused import", "func f() {}\n")],
+        ),
+        (
+            "import(\"i‸o\") as io;",
+            &[("Remove the unused import", "")],
+        ),
+        ("const io, x = import(\"i‸o\"), 1;", &[]),
+        // Only what is at the cursor.
+        ("import(\"io\") as io;\nfunc f‸() { nope; }", &[]),
+        ("func f() { var ‸x = 1; }", &[]),
+        (
+            "func import(x) { return x; }\nfunc f() { return ‸math; }",
+            &[],
+        ),
+    ];
+
+    for (marked, expected) in all {
+        let found = editor.fixes(uri, marked, ",\"only\":[\"quickfix\"]");
+        let expected: Vec<(String, String)> = expected
+            .iter()
+            .map(|(title, text)| (title.to_string(), text.to_string()))
+            .collect();
+
+        assert_eq!(found, expected, "{marked}");
+    }
+}
+
+#[test]
+fn fixes_one_error_of_two() {
+    let mut editor = Editor::initialized();
+    let uri = "untitled:two";
+    let text = "func f(count) { return cont; }\nfunc g() { return nothing; }";
+
+    // The compiler stops at the first one, so the other shows up only later.
+    editor.check(uri, text);
+
+    let answer = editor.request(
+        "textDocument/codeAction",
+        "{\"textDocument\":{\"uri\":\"untitled:two\"},\"context\":{\"diagnostics\":[]},\
+         \"range\":{\"start\":{\"line\":0,\"character\":24},\"end\":{\"line\":0,\"character\":24}}}",
+    );
+
+    let actions = answer.get("result").unwrap().as_array().unwrap();
+    assert_eq!(actions.len(), 1);
+
+    let edits = actions[0].at(&["edit", "changes", uri]).unwrap();
+    let after = apply(text, edits.as_array().unwrap());
+
+    assert_eq!(after, text.replace("cont;", "count;"));
+
+    let left = editor.check(uri, &after);
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].message, "unknown value 'nothing'");
+}
+
+#[test]
+fn fixes_with_the_files_of_the_project() {
+    let mut editor = Editor::initialized();
+    let root = areas("fixes-files");
+
+    write_file(&root, "src/math.fire", "const pi = 1;\n");
+    write_file(&root, "lib/axol.toml", "name = \"math\"\nversion = \"1\"\n");
+    write_file(&root, "lib/src/mod.fire", "const pi = 1;\n");
+    write_file(
+        &root,
+        "axol.toml",
+        "name = \"a\"\nversion = \"1\"\n[dependencies]\nmath = { path = \"lib\" }\n",
+    );
+
+    let mut titles = |file: &str, marked: &str| -> Vec<String> {
+        let uri = uri_of(&root.join(file));
+        let found = editor.fixes(&uri, marked, ",\"only\":[\"quickfix\"]");
+
+        found.into_iter().map(|(title, _)| title).collect()
+    };
+
+    // One for each place it may be in.
+    assert_eq!(
+        titles("src/a.fire", "func f() { return ‸math:pi; }"),
+        [
+            "Add import(\"math\") as math;",
+            "Add import(\"/math\") as math;",
+            "Add import(\"@math\") as math;",
+        ]
+    );
+
+    assert_eq!(
+        titles("src/a.fire", "func f() { return ‸shapes:x; }"),
+        ["Add import(\"/shapes\") as shapes;"]
+    );
+
+    // It is private to its folder.
+    assert_eq!(
+        titles("src/a.fire", "func f() { return ‸square:area; }"),
+        [""; 0]
+    );
+    assert_eq!(
+        titles("src/shapes/a.fire", "func f() { return ‸square:area; }"),
+        ["Add import(\"/shapes/square\") as square;"]
+    );
+}
+
+#[test]
+fn removes_all_the_unused_imports() {
+    let mut editor = Editor::initialized();
+    let uri = "untitled:organize";
+
+    let text = "/// A.\nimport(\"time\") as time;\nimport(\"io\") as io;\nimport(\"os\") as os; import(\"fs\") as fs;\n\
+                import(\"path\") as path; import(\"math\") as math;\n‸func f() { io:println(math:pi); }\nimport(\"net\") as net;";
+
+    let expected =
+        "import(\"io\") as io;\n\nimport(\"math\") as math;\nfunc f() { io:println(math:pi); }\n";
+
+    for only in [
+        "",
+        ",\"only\":[\"source\"]",
+        ",\"only\":[\"source.organizeImports\"]",
+    ] {
+        assert_eq!(
+            editor.fixes(uri, text, only),
+            [(
+                "Remove all the unused imports".to_string(),
+                expected.to_string()
+            )]
+        );
+    }
+
+    // Nothing to do, or something else was asked for.
+    assert_eq!(editor.fixes(uri, "func f() {}‸", ""), []);
+    assert_eq!(editor.fixes(uri, text, ",\"only\":[\"refactor\"]"), []);
+    assert_eq!(editor.fixes(uri, text, ",\"only\":[\"source.fixAll\"]"), []);
+}
+
+#[test]
+fn completes_modules_that_were_not_imported() {
+    let mut editor = Editor::initialized();
+    let uri = "untitled:complete";
+
+    let marked = "import(\"io\") as io;\nfunc f() { return ma‸; }\n";
+    let items = editor.items(uri, marked);
+
+    let math = items
+        .iter()
+        .position(|item| item_text(item) == "math||import(\"math\")")
+        .expect("no math");
+
+    // After everything else.
+    assert!(
+        items[math..]
+            .iter()
+            .all(|item| item.get("additionalTextEdits").is_some())
+    );
+    assert!(
+        items[..math]
+            .iter()
+            .any(|item| item.get("additionalTextEdits").is_none())
+    );
+
+    let (text, _) = cursor(marked);
+    let mut edits = vec![items[math].get("textEdit").unwrap().clone()];
+    let import = items[math].get("additionalTextEdits").unwrap();
+    edits.extend(import.as_array().unwrap().iter().cloned());
+
+    assert_eq!(
+        apply(&text, &edits),
+        "import(\"io\") as io;\nimport(\"math\") as math;\nfunc f() { return math; }\n"
+    );
+
+    let docs = editor.request("completionItem/resolve", &items[math].to_string());
+    let docs = docs.at(&["result", "documentation", "value"]).unwrap();
+    assert!(!docs.as_str().unwrap().is_empty());
+
+    // It is there already, or it is another thing, or it can't go there.
+    for marked in [
+        "import(\"math\") as math;\nfunc f() { return ma‸; }",
+        "func f(math) { return ma‸; }",
+        "func f() { return ma‸; }\nfunc g() { var math = 1; return math; }",
+        "func f(x) { return x.ma‸; }",
+        "import(\"io\") as io;\nfunc f() { return io:ma‸; }",
+        "func f(x: ma‸) {}",
+        "func import(x) {}\nfunc f() { return ma‸; }",
+        "ma‸",
+    ] {
+        let found = editor.items(uri, marked);
+
+        assert!(
+            !found
+                .iter()
+                .any(|item| item_text(item).starts_with("math||import")),
+            "{marked}"
+        );
+    }
+}
+
+// Buttons
+// =======
+
+/// An editor with the commands of the buttons.
+fn with_buttons() -> Editor {
+    let mut editor = Editor::start();
+
+    let answer = editor.request(
+        "initialize",
+        "{\"capabilities\":{\"workspace\":{\"codeLens\":{\"refreshSupport\":true}}},\
+         \"initializationOptions\":{\"runButtons\":true}}",
+    );
+
+    assert!(
+        answer
+            .at(&["result", "capabilities", "codeLensProvider"])
+            .is_some()
+    );
+
+    editor.notify("initialized", "{}");
+    editor
+}
+
+impl Editor {
+    /// The buttons of `uri`: the line, the title, the command, the folder and what to
+    /// run.
+    fn buttons(&mut self, uri: &str, text: &str) -> Vec<String> {
+        self.open(uri, text);
+
+        let answer = self.request(
+            "textDocument/codeLens",
+            &format!("{{\"textDocument\":{{\"uri\":{}}}}}", Json::string(uri)),
+        );
+
+        let found = answer.get("result").unwrap().as_array().unwrap().to_vec();
+
+        found
+            .iter()
+            .map(|lens| {
+                let text = |path: &[&str]| lens.at(path).unwrap().as_str().unwrap().to_string();
+                let arguments = lens.at(&["command", "arguments"]).unwrap();
+                let arguments = arguments.as_array().unwrap();
+                let folder = PathBuf::from(arguments[0].as_str().unwrap());
+
+                format!(
+                    "{} {} {} {} {}",
+                    lens.at(&["range", "start", "line"]).unwrap(),
+                    text(&["command", "title"]),
+                    text(&["command", "command"]),
+                    folder.file_name().unwrap().to_string_lossy(),
+                    arguments[1]
+                )
+            })
+            .collect()
+    }
+}
+
+#[test]
+fn buttons_to_run_and_test() {
+    let mut editor = with_buttons();
+    let root = areas("buttons");
+    let folder = root.file_name().unwrap().to_string_lossy().to_string();
+    let main = "import(\"io\") as io;\n\n/// It.\nfunc main() {}\nfunc f() {";
+
+    write_file(
+        &root,
+        "tests/inner/axol.toml",
+        "name = \"i\"\nversion = \"1\"\n",
+    );
+
+    let mut buttons = |file: &str, text: &str| {
+        let path = root.join(file);
+
+        if !path.exists() {
+            write_file(&root, file, text);
+        }
+
+        editor.buttons(&uri_of(&path), text)
+    };
+
+    // With the code incomplete too.
+    assert_eq!(
+        buttons("src/main.fire", main),
+        [format!("3 ▶ Run axol.run {folder} null")]
+    );
+
+    // It is not what runs, so there is nothing to press.
+    assert_eq!(buttons("src/shapes/square.fire", main), [""; 0]);
+    assert_eq!(buttons("src/main.fire", "func _main() {}"), [""; 0]);
+    assert_eq!(
+        buttons("src/main.fire", "type T { func main() {} }"),
+        [""; 0]
+    );
+
+    let tests = "func helper() {}\nfunc test_a() {}\nfunc test_b(x) {}\nfunc test_a() {}\n\
+                 func _test_c() {}\ntype T { func test_d() {} }\nconst test_e = 1;\nfunc test_f() { nope";
+
+    assert_eq!(
+        buttons("tests/deep/a.fire", tests),
+        [
+            format!("0 ▶ Test file axol.test {folder} \"tests/deep/a.fire\""),
+            format!("1 ▶ Test axol.test {folder} \"tests/deep/a.fire::test_a\""),
+            format!("7 ▶ Test axol.test {folder} \"tests/deep/a.fire::test_f\""),
+        ]
+    );
+
+    assert_eq!(buttons("tests/deep/a.fire", "func main() {}"), [""; 0]);
+
+    // `axol test` does not go there.
+    assert_eq!(buttons("tests/.hidden/a.fire", tests), [""; 0]);
+    assert_eq!(buttons("src/test.fire", tests), [""; 0]);
+    assert_eq!(buttons(".axol/x/src/main.fire", main), [""; 0]);
+
+    // On its own, although it is inside the project.
+    assert_eq!(
+        buttons("other $(x)/one two.fire", main),
+        ["3 ▶ Run axol.run other $(x) \"one two.fire\""]
+    );
+    assert_eq!(
+        buttons("other $(x)/-s.fire", main),
+        ["3 ▶ Run axol.run other $(x) \"./-s.fire\""]
+    );
+
+    assert_eq!(editor.buttons("untitled:a", main), [""; 0]);
+    assert_eq!(
+        editor.buttons(&uri_of(&root.join("other/new.fire")), main),
+        [""; 0]
+    );
+
+    write_file(&root, "axol.toml", "nope");
+    assert_eq!(
+        editor.buttons(&uri_of(&root.join("src/main.fire")), main),
+        [""; 0]
+    );
+}
+
+#[test]
+fn only_who_asks_gets_buttons() {
+    let mut editor = Editor::start();
+    let root = areas("no-buttons");
+
+    let answer = editor.request("initialize", "{\"capabilities\":{}}");
+    let provided = answer.at(&["result", "capabilities"]).unwrap();
+
+    assert!(provided.get("codeLensProvider").is_none());
+    assert_eq!(
+        editor.buttons(&uri_of(&root.join("src/main.fire")), "func main() {}"),
+        [""; 0]
+    );
+}
+
+#[test]
+fn asks_for_the_buttons_again_when_the_manifest_changes() {
+    let mut editor = with_buttons();
+
+    for (file, asks) in [("src/a.fire", false), ("axol.toml", true)] {
+        editor.notify(
+            "workspace/didChangeWatchedFiles",
+            &format!("{{\"changes\":[{{\"uri\":\"file:///p/{file}\",\"type\":2}}]}}"),
+        );
+
+        if asks {
+            assert_eq!(
+                editor.receive().get("method"),
+                Some(&Json::string("workspace/codeLens/refresh"))
+            );
+        }
+    }
+
+    editor.send_raw("{\"jsonrpc\":\"2.0\",\"id\":\"axol-lenses\",\"result\":null}");
+    editor.assert_alive();
+}
+
+// Files that move
+// ===============
+
+impl Editor {
+    /// Renames these files and folders of `root` as an editor does, with what the
+    /// server says, and returns the warning, if any.
+    fn move_files(&mut self, root: &Path, renamed: &[(&str, &str)]) -> Option<String> {
+        let files: Vec<String> = renamed
+            .iter()
+            .map(|(old, new)| {
+                format!(
+                    "{{\"oldUri\":{},\"newUri\":{}}}",
+                    Json::string(uri_of(&root.join(old))),
+                    Json::string(uri_of(&root.join(new)))
+                )
+            })
+            .collect();
+
+        let answer = self.request(
+            "workspace/willRenameFiles",
+            &format!("{{\"files\":[{}]}}", files.join(",")),
+        );
+
+        if let Some(Json::Object(changes)) = answer.at(&["result", "changes"]) {
+            for (uri, edits) in changes {
+                let path = axol::lsp::uri::file_path(uri).unwrap();
+                let text = std::fs::read_to_string(&path).unwrap();
+
+                std::fs::write(&path, apply(&text, edits.as_array().unwrap())).unwrap();
+            }
+        }
+
+        for (old, new) in renamed {
+            let new = root.join(new);
+
+            std::fs::create_dir_all(new.parent().unwrap()).unwrap();
+            std::fs::rename(root.join(old), new).unwrap();
+        }
+
+        // Nothing but the warning may come before the next answer.
+        let id = self.next_id;
+        self.next_id += 1;
+        self.send_raw(&format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":\"$/ping\"}}"
+        ));
+
+        let message = self.receive();
+        let warning = message.at(&["params", "message"])?.as_str()?.to_string();
+
+        assert_eq!(
+            message.get("method"),
+            Some(&Json::string("window/showMessage"))
+        );
+        self.receive();
+        Some(warning)
+    }
+}
+
+/// The imports of a file, in order.
+fn imports_in(root: &Path, file: &str) -> Vec<String> {
+    let text = std::fs::read_to_string(root.join(file)).unwrap();
+
+    text.split("import(\"")
+        .skip(1)
+        .map(|rest| rest.split('"').next().unwrap().to_string())
+        .collect()
+}
+
+/// `areas`, with one more import, and what uses it in many ways.
+fn moving(name: &str) -> PathBuf {
+    let root = areas(name);
+
+    write_file(
+        &root,
+        "src/shapes/mod.fire",
+        "import(\"/shapes/square\") as _square;\n_square:area as square_area;\n",
+    );
+    write_file(
+        &root,
+        "src/user.fire",
+        "import(\"/shapes\") as shapes; import(\"io\") as _io;\n// import(\"/shapes\")\n\
+         func f() {\n    _io:println(\"/shapes\", import(\"/shapes\"):square_area);\n    \
+         return try import(\"/none\") else nil;\n}\n",
+    );
+
+    assert_checks(&root);
+    root
+}
+
+fn assert_checks(root: &Path) {
+    let output = run_axol(&["check"], root);
+
+    assert!(output.status.success(), "{}", stderr(&output));
+}
+
+#[test]
+fn imports_follow_a_file() {
+    let mut editor = Editor::initialized();
+    let root = moving("moves-file");
+
+    assert_eq!(
+        editor.move_files(
+            &root,
+            &[("src/shapes/square.fire", "src/shapes/a square.fire")]
+        ),
+        None
+    );
+
+    assert_checks(&root);
+    assert_eq!(
+        imports_in(&root, "src/shapes/mod.fire"),
+        ["/shapes/a square"]
+    );
+    assert_eq!(
+        imports_in(&root, "tests/deep/a.fire"),
+        ["/shapes/a square", "/shapes/a square"]
+    );
+
+    // The names after `as` stay.
+    let text = std::fs::read_to_string(root.join("src/shapes/mod.fire")).unwrap();
+    assert!(text.starts_with("import(\"/shapes/a square\") as _square;\n"));
+
+    // One that nothing imports, and one that does not exist.
+    let before = imports_in(&root, "src/user.fire");
+    editor.move_files(&root, &[("tests/deep/a.fire", "tests/b.fire")]);
+    assert_eq!(imports_in(&root, "src/user.fire"), before);
+    assert_checks(&root);
+}
+
+#[test]
+fn imports_follow_a_folder() {
+    let mut editor = Editor::initialized();
+    let root = moving("moves-folder");
+
+    assert_eq!(
+        editor.move_files(&root, &[("src/shapes", "src/geo/forms")]),
+        None
+    );
+
+    assert_checks(&root);
+    assert_eq!(imports_in(&root, "src/main.fire"), ["/geo/forms"]);
+    assert_eq!(
+        imports_in(&root, "src/geo/forms/mod.fire"),
+        ["/geo/forms/square"]
+    );
+
+    // Comments and strings are not imports, and one that failed is left alone.
+    assert_eq!(
+        std::fs::read_to_string(root.join("src/user.fire")).unwrap(),
+        "import(\"/geo/forms\") as shapes; import(\"io\") as _io;\n// import(\"/shapes\")\n\
+         func f() {\n    _io:println(\"/shapes\", import(\"/geo/forms\"):square_area);\n    \
+         return try import(\"/none\") else nil;\n}\n"
+    );
+}
+
+#[test]
+fn imports_follow_a_mod_file() {
+    let mut editor = Editor::initialized();
+    let root = moving("moves-mod");
+
+    // A folder that becomes a file, with another at the same time, and back.
+    assert_eq!(
+        editor.move_files(
+            &root,
+            &[
+                ("src/shapes/mod.fire", "src/forms.fire"),
+                ("src/shapes/square.fire", "src/square.fire"),
+            ]
+        ),
+        None
+    );
+
+    assert_checks(&root);
+    assert_eq!(imports_in(&root, "src/main.fire"), ["/forms"]);
+    assert_eq!(imports_in(&root, "src/forms.fire"), ["/square"]);
+
+    editor.move_files(&root, &[("src/forms.fire", "src/mod.fire")]);
+    assert_checks(&root);
+    assert_eq!(imports_in(&root, "src/main.fire"), ["/"]);
+
+    editor.move_files(
+        &root,
+        &[
+            ("src/mod.fire", "src/shapes/mod.fire"),
+            ("src/square.fire", "src/shapes/square.fire"),
+        ],
+    );
+    assert_checks(&root);
+    assert_eq!(imports_in(&root, "src/main.fire"), ["/shapes"]);
+}
+
+#[test]
+fn imports_follow_to_where_they_are_not_allowed() {
+    let mut editor = Editor::initialized();
+    let root = moving("moves-private");
+
+    // It will be private to its folder. The error is shown there.
+    editor.move_files(
+        &root,
+        &[("src/shapes/square.fire", "src/other/square.fire")],
+    );
+    assert_eq!(imports_in(&root, "src/shapes/mod.fire"), ["/other/square"]);
+
+    // Nothing could be written to import these.
+    let warning = editor
+        .move_files(&root, &[("src/other/square.fire", "square.fire")])
+        .unwrap();
+
+    assert!(
+        warning
+            .starts_with("import(\"/other/square\") was not changed, because nothing can import "),
+        "{warning}"
+    );
+    assert_eq!(
+        imports_in(&root, "tests/deep/a.fire"),
+        ["/other/square", "/other/square"]
+    );
+}
+
+#[test]
+fn the_entry_moves() {
+    let mut editor = Editor::initialized();
+    let root = moving("moves-entry");
+    let manifest = std::fs::read_to_string(root.join("axol.toml")).unwrap();
+
+    let warning = editor.move_files(&root, &[("src/main.fire", "src/app.fire")]);
+
+    assert_eq!(
+        warning.unwrap(),
+        "the entry file moves, but axol.toml was not changed: set entry = \"src/app.fire\" in it"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("axol.toml")).unwrap(),
+        manifest
+    );
+
+    // With the folder where imports start, they stay as they are.
+    editor.move_files(&root, &[("src/app.fire", "src/main.fire")]);
+
+    let warning = editor.move_files(&root, &[("src", "source")]).unwrap();
+    assert!(warning.ends_with("set entry = \"source/main.fire\" in it"));
+
+    write_file(
+        &root,
+        "axol.toml",
+        &format!("{manifest}entry = \"source/main.fire\"\n"),
+    );
+    assert_checks(&root);
+}
+
+#[test]
+fn moves_with_open_files() {
+    let mut editor = Editor::with("{\"workspace\":{\"workspaceEdit\":{\"documentChanges\":true}}}");
+    let root = moving("moves-open");
+    let uri = uri_of(&root.join("src/main.fire"));
+
+    // What is in the editor, and not on the disk, is what changes.
+    editor.open(&uri, "\n\nimport(\"/shapes\") as s;\nfunc main() { s; }\n");
+
+    let answer = editor.request(
+        "workspace/willRenameFiles",
+        &format!(
+            "{{\"files\":[{{\"oldUri\":{},\"newUri\":{}}}]}}",
+            Json::string(uri_of(&root.join("src/shapes"))),
+            Json::string(uri_of(&root.join("src/é")))
+        ),
+    );
+
+    let changes = answer.at(&["result", "documentChanges"]).unwrap();
+    let main = changes
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|change| change.at(&["textDocument", "uri"]) == Some(&Json::string(uri.clone())))
+        .unwrap();
+
+    assert_eq!(
+        main.at(&["textDocument", "version"]),
+        Some(&Json::number(1))
+    );
+
+    let edit = &main.get("edits").unwrap().as_array().unwrap()[0];
+    assert_eq!(edit.get("newText"), Some(&Json::string("\"/é\"")));
+    assert_eq!(edit.at(&["range", "start", "line"]), Some(&Json::number(2)));
+
+    // Outside of a project, there is nothing to do, and nothing breaks.
+    for params in [
+        "{\"files\":[{\"oldUri\":\"file:///none/a.fire\",\"newUri\":\"file:///none/b.fire\"}]}",
+        "{\"files\":[{\"oldUri\":\"untitled:a\"}]}",
+        "{}",
+    ] {
+        let answer = editor.request("workspace/willRenameFiles", params);
+        assert_eq!(answer.get("result"), Some(&Json::Null));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn imports_follow_a_link() {
+    let mut editor = Editor::initialized();
+    let root = moving("moves-link");
+
+    std::os::unix::fs::symlink(root.join("src/shapes"), root.join("src/link")).unwrap();
+    write_file(&root, "src/by.fire", "import(\"/link\") as l;\n");
+
+    editor.move_files(&root, &[("src/link", "src/link2")]);
+    assert_eq!(imports_in(&root, "src/by.fire"), ["/link2"]);
+    assert_eq!(imports_in(&root, "src/main.fire"), ["/shapes"]);
+    assert_checks(&root);
 }

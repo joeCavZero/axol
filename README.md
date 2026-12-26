@@ -141,6 +141,7 @@ axol run examples/tour.fire
 | `axol check <file.fire>` | checks a single file |
 | `axol test` | runs the tests of the project |
 | `axol test <name>` | runs only the tests with `<name>` in `file::function` |
+| `axol test --exact <file>::<function>` | runs only that test |
 | `axol install` | installs the libraries of the project, at the commits of `axol.lock` |
 | `axol add --git <url>` | adds a library from a git repository; `--version`, `--branch` or `--commit` chooses which one |
 | `axol add --path <folder>` | adds a library from a folder |
@@ -205,7 +206,9 @@ See [docs/libraries.md](docs/libraries.md).
 
 `axol lsp` is a language server. While you type, it shows errors and
 documentation, goes to where a name was declared, lists what a file declares,
-completes names and shows the parameters of a call.
+completes names and shows the parameters of a call. It also finds and renames a
+name in the whole project, fixes some problems, and corrects the imports when a file
+gets another name. In VS Code there are buttons to run the program and its tests.
 
 [docs/editor.md](docs/editor.md) explains how to set it up in VS Code, Neovim
 and Helix.

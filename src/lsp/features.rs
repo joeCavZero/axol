@@ -262,7 +262,7 @@ pub fn outline_kind(file: &AxolFile, symbol: &AxolSymbol) -> AxolOutlineKind {
 
 /// The token at `position` and what it means. Between two tokens, it may be
 /// the one that ends there: the cursor is after the last letter of a name.
-fn meaning_at(
+pub fn meaning_at(
     workspace: &AxolWorkspace,
     position: AxolLspPosition,
 ) -> Option<(usize, AxolMeaning)> {
@@ -280,7 +280,7 @@ fn meaning_at(
 
 /// The token that has the character at `position`, and the one that ends right
 /// before it.
-fn touching(places: &[AxolTokenPlace], position: AxolLspPosition) -> [Option<usize>; 2] {
+pub fn touching(places: &[AxolTokenPlace], position: AxolLspPosition) -> [Option<usize>; 2] {
     let after = places.partition_point(|place| place.range.start <= position);
 
     let Some(last) = after.checked_sub(1) else {

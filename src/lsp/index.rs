@@ -129,6 +129,9 @@ pub struct AxolIndex {
     /// What is assigned to: `a:b` in `a:b = 1;`.
     assigned: Vec<AxolTokens>,
 
+    /// The other names that are assigned to: `x` in `a.x = 1;`.
+    attributes: Vec<usize>,
+
     /// The bodies of functions; the first one is the whole file.
     functions: Vec<AxolTokens>,
 
@@ -318,6 +321,19 @@ impl AxolIndex {
     pub fn is_reassigned(&self, symbol: usize) -> bool {
         let declared = &self.symbols[symbol];
 
+        // `m.x = 1` is `m:x = 1`. In a type, each object has its own.
+        let is_of_module = declared.scope == AxolScope::Member
+            && !matches!(
+                declared.kind,
+                AxolSymbolKind::Field | AxolSymbolKind::Method
+            );
+
+        let mut attributes = self.attributes.iter();
+
+        if is_of_module && attributes.any(|at| self.name(*at) == Some(&declared.name)) {
+            return true;
+        }
+
         self.assigned.iter().any(|&(start, end)| {
             if self.name(end - 1) != Some(&declared.name) {
                 return false;
@@ -330,6 +346,50 @@ impl AxolIndex {
                 _ => end - start == 1 && self.find(&declared.name, start) == Some(symbol),
             }
         })
+    }
+
+    /// Whether the token `at` is the name of something that gets another value.
+    pub fn is_assigned(&self, at: usize) -> bool {
+        self.attributes.contains(&at) || self.assigned.iter().any(|(_, end)| *end == at + 1)
+    }
+
+    /// Whether a symbol is declared inside a function.
+    pub fn is_in_function(&self, symbol: usize) -> bool {
+        self.symbols[symbol].function > 0
+    }
+
+    /// Whether the token `at` is in the body of a function.
+    pub fn is_inside_function(&self, at: usize) -> bool {
+        self.function_at(at) > 0
+    }
+
+    /// Whether two symbols are declared in the same place, where only one of
+    /// them could have a name.
+    pub fn are_together(&self, left: usize, right: usize) -> bool {
+        let (left, right) = (&self.symbols[left], &self.symbols[right]);
+
+        match (left.scope, right.scope) {
+            (AxolScope::File, AxolScope::File) => true,
+            (AxolScope::Member, AxolScope::Member) => left.parent == right.parent,
+
+            // They end together, however they start.
+            (AxolScope::Tokens { to: left_end, .. }, AxolScope::Tokens { to, .. }) => {
+                left.function == right.function && left_end == to
+            }
+
+            _ => false,
+        }
+    }
+
+    /// Whether the value of a symbol, or what it is, is a `type { ... }`.
+    pub fn is_type(&self, symbol: usize) -> bool {
+        let declared = &self.symbols[symbol];
+
+        declared.kind == AxolSymbolKind::Type
+            || declared.header.is_some()
+                && declared
+                    .value
+                    .is_some_and(|value| matches!(self.token(value.0), Some(FireToken::Type)))
     }
 
     /// The path of an `import("path")` that starts at the token `index`, if
@@ -800,6 +860,7 @@ impl<'a> Builder<'a> {
                 pairs: vec![None; tokens.len()],
                 marked: vec![false; tokens.len()],
                 assigned: Vec::new(),
+                attributes: Vec::new(),
                 functions: vec![(0, usize::MAX)],
                 types: Vec::new(),
                 supers: Vec::new(),
@@ -2181,7 +2242,9 @@ impl<'a> Builder<'a> {
             let is_attribute =
                 first > start && matches!(self.previous(first), Some(FireToken::Dot));
 
-            if first < end && self.is_name(first) && !is_attribute {
+            if is_attribute && first < end {
+                self.index.attributes.push(end - 1);
+            } else if first < end && self.is_name(first) && !is_attribute {
                 self.index.assigned.push((first, end));
             }
         }

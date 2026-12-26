@@ -9,7 +9,7 @@ use crate::lsp;
 use crate::project::{
     AxolProject, create_library, create_project, find_project, is_dependency_name,
 };
-use crate::testing::run_tests;
+use crate::testing::{AxolTestFilter, run_tests};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum AxolCLI {
@@ -26,9 +26,10 @@ pub enum AxolCLI {
         file: Option<String>,
     },
     /// `axol test` runs the tests of the project around the current folder;
-    /// `axol test <name>`, those with `<name>` in `file::function`.
+    /// `axol test <name>`, those with `<name>` in `file::function`;
+    /// `axol test --exact <file>::<function>`, only that one.
     Test {
-        filter: Option<String>,
+        filter: AxolTestFilter,
     },
     /// `axol new <name>` creates a project; `axol new --lib <name>`, a
     /// library.
@@ -129,25 +130,40 @@ impl AxolCLI {
             }
 
             Self::Check { file } => {
-                match find_target("check", file.as_deref())
+                let checked = find_target("check", file.as_deref())
                     .map_err(|e| format_message(&e))
-                    .and_then(|target| check(&target))
-                {
-                    Ok(1) => {
-                        println!("checked 1 file");
-                        0
-                    }
+                    .and_then(|target| check(&target));
 
-                    Ok(count) => {
-                        println!("checked {count} files");
-                        0
-                    }
+                let found = match checked {
+                    Ok(found) => found,
 
                     Err(e) => {
                         eprintln!("{e}");
-                        1
+                        return 1;
                     }
+                };
+
+                let mut blocks: Vec<String> = found.errors.iter().cloned().collect();
+                blocks.extend(found.warnings.iter().cloned());
+
+                if found.warnings.len() > 1 {
+                    blocks.push(format!("{} warnings", found.warnings.len()));
                 }
+
+                if !blocks.is_empty() {
+                    eprintln!("{}", blocks.join("\n\n"));
+                }
+
+                if found.errors.is_some() {
+                    return 1;
+                }
+
+                match found.files {
+                    1 => println!("checked 1 file"),
+                    count => println!("checked {count} files"),
+                }
+
+                0
             }
 
             Self::Test { filter } => {
@@ -163,7 +179,7 @@ impl AxolCLI {
                 // Everything about the tests goes to stdout, errors included.
                 colored::control::set_override(stdout_wants_color());
 
-                match run_tests(&project, filter.as_deref()) {
+                match run_tests(&project, filter) {
                     Ok(summary) if summary.total() == 0 => {
                         println!("no tests found");
                         0
@@ -374,17 +390,27 @@ fn parse_check(mut args: impl Iterator<Item = String>) -> AxolCLI {
     }
 }
 
-/// Parses the arguments after `test`: at most one name.
-fn parse_test(mut args: impl Iterator<Item = String>) -> AxolCLI {
-    match (args.next(), args.next()) {
-        (None, _) => AxolCLI::Test { filter: None },
+/// Parses the arguments after `test`: at most one name, after `--exact` if it is
+/// a whole one.
+fn parse_test(args: impl Iterator<Item = String>) -> AxolCLI {
+    let mut args = args.peekable();
+    let is_exact = args.next_if(|arg| arg == "--exact").is_some();
 
-        (Some(filter), None) if !filter.starts_with('-') => AxolCLI::Test {
-            filter: Some(filter),
-        },
+    let filter = match (args.next(), args.next()) {
+        (None, _) if !is_exact => AxolTestFilter::All,
 
-        _ => AxolCLI::Help,
-    }
+        (Some(name), None) if !name.starts_with('-') => {
+            if is_exact {
+                AxolTestFilter::Exact(name)
+            } else {
+                AxolTestFilter::With(name)
+            }
+        }
+
+        _ => return AxolCLI::Help,
+    };
+
+    AxolCLI::Test { filter }
 }
 
 /// Parses the arguments after `new`: exactly one name, after `--lib` for a
@@ -487,9 +513,11 @@ COMMANDS:
     check                         Check every file of the project without
                                   running anything: syntax, unknown names,
                                   assignments to constants and imports. It
-                                  can't see what only shows up when the
-                                  program runs: types, argument counts and
-                                  members a module does not have
+                                  also warns about members a module does not
+                                  have, and imports and local names that
+                                  nothing uses. It can't see what only shows
+                                  up when the program runs: types and
+                                  argument counts
     check <file.fire>             Check a single file
     test                          Run the project's tests: the functions in
                                   tests/ whose name starts with test_. A test
@@ -497,6 +525,9 @@ COMMANDS:
     test <name>                   Run the tests with <name> in
                                   file::function, such as
                                   tests/geometry.fire::test_square
+    test --exact <file>::<function>
+                                  Run only that test, or all the ones of
+                                  <file>, without the ::<function>
     install                       Install the libraries of [dependencies] in
                                   .axol/, at the commits of axol.lock, and
                                   remove the ones no longer used
@@ -570,13 +601,27 @@ mod tests {
 
     #[test]
     fn parses_test() {
-        assert_eq!(parse(&["test"]), AxolCLI::Test { filter: None });
+        assert_eq!(
+            parse(&["test"]),
+            AxolCLI::Test {
+                filter: AxolTestFilter::All
+            }
+        );
         assert_eq!(
             parse(&["test", "square"]),
             AxolCLI::Test {
-                filter: Some("square".into())
+                filter: AxolTestFilter::With("square".into()),
             }
         );
+        assert_eq!(
+            parse(&["test", "--exact", "tests/a.fire::test_a"]),
+            AxolCLI::Test {
+                filter: AxolTestFilter::Exact("tests/a.fire::test_a".to_string())
+            }
+        );
+        assert_eq!(parse(&["test", "--exact"]), AxolCLI::Help);
+        assert_eq!(parse(&["test", "--exact", "a", "b"]), AxolCLI::Help);
+        assert_eq!(parse(&["test", "a", "--exact"]), AxolCLI::Help);
         assert_eq!(parse(&["test", "a", "b"]), AxolCLI::Help);
         assert_eq!(parse(&["test", "--all"]), AxolCLI::Help);
     }

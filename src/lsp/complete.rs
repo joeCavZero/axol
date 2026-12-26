@@ -18,6 +18,7 @@ use fire::lexer::{FirePositionedToken, FireToken};
 use super::features::{
     AxolOutlineKind, documentation, function_signature, outline_kind, signature,
 };
+use super::fixes::{AxolTextEdit, declares, import_change, position_at};
 use super::index::{AxolIndex, AxolScope, AxolSymbolKind};
 use super::position::{
     AxolLspPosition, AxolLspRange, closed_string, fire_position, offset_at, start_of,
@@ -73,6 +74,9 @@ pub enum AxolCompletionGroup {
 
     /// `__new` and the others that Axol calls: rarely written.
     Special = 4,
+
+    /// The modules that would have to be imported.
+    Module = 5,
 }
 
 /// Where the documentation is.
@@ -103,6 +107,9 @@ pub struct AxolCompletion {
     /// The types that have the method, when it is not known which one it is.
     pub owners: String,
     pub docs: AxolCompletionDocs,
+
+    /// What else has to change, away from the cursor: the import.
+    pub import: Option<AxolTextEdit>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -138,7 +145,20 @@ pub fn complete(
         );
 
     let items = match at {
-        Some(at) => names(&workspace, at, trigger)?,
+        Some(at) => {
+            let mut items = names(&workspace, at, trigger)?;
+
+            // Where any name can go.
+            if items
+                .iter()
+                .any(|item| item.group == AxolCompletionGroup::Axol)
+                && is_alone(&file.index, at)
+            {
+                items.extend(modules(documents, uri, &word));
+            }
+
+            items
+        }
 
         // In a string or a comment.
         None => {
@@ -229,6 +249,72 @@ fn around(text: &str, offset: usize, is_part: impl Fn(char) -> bool) -> Range<us
     before..offset + after.len() - after.trim_start_matches(&is_part).len()
 }
 
+/// Whether the token `at` is a name on its own, where a value goes.
+fn is_alone(index: &AxolIndex, at: usize) -> bool {
+    let is_after = at.checked_sub(1).is_some_and(|before| {
+        matches!(
+            index.token(before),
+            Some(FireToken::Dot | FireToken::Colon | FireToken::As)
+        )
+    });
+
+    !is_after && !index.is_type_place(at)
+}
+
+/// The modules of the std that the file does not have, each with its import.
+fn modules(
+    documents: &[(String, Arc<String>)],
+    uri: &str,
+    word: &Range<usize>,
+) -> Vec<AxolCompletion> {
+    // As it is in the editor, for that is what the import goes in.
+    let Some(workspace) = AxolWorkspace::new(documents, uri) else {
+        return Vec::new();
+    };
+
+    let file = &workspace.file;
+
+    if file.index.own_import {
+        return Vec::new();
+    }
+
+    std_files::modules()
+        .filter(|name| !declares(&file.index, name))
+        .filter_map(|name| {
+            let (range, text) = import_change(
+                file,
+                Some(word.start),
+                &format!("import(\"{name}\") as {name};"),
+            );
+
+            // An editor can't make two changes in the same place.
+            if word.start <= range.start && range.start <= word.end {
+                return None;
+            }
+
+            let docs = std_files::text(name).and_then(|text| AxolIndex::new(text).docs);
+            let position = position_at(&file.text, range.start);
+
+            Some(AxolCompletion {
+                label: name.to_string(),
+                kind: AxolCompletionKind::Module,
+                group: AxolCompletionGroup::Module,
+                detail: format!("import(\"{name}\")"),
+                arguments: String::new(),
+                owners: format!("import(\"{name}\")"),
+                docs: docs.map_or(AxolCompletionDocs::None, AxolCompletionDocs::Text),
+                import: Some(AxolTextEdit {
+                    range: AxolLspRange {
+                        start: position,
+                        end: position,
+                    },
+                    text,
+                }),
+            })
+        })
+        .collect()
+}
+
 // Imports.
 
 /// What the `import` whose string is the token `at` can bring. `None` if the
@@ -248,6 +334,7 @@ fn imports(workspace: &AxolWorkspace, at: usize) -> Option<Vec<AxolCompletion>> 
         arguments: String::new(),
         owners: String::new(),
         docs,
+        import: None,
     };
 
     let std = std_files::modules().map(|name| {
@@ -575,6 +662,7 @@ fn word_item(word: &str) -> AxolCompletion {
         arguments: String::new(),
         owners: String::new(),
         docs: AxolCompletionDocs::None,
+        import: None,
     }
 }
 
@@ -630,6 +718,7 @@ fn item(
         arguments,
         owners: String::new(),
         docs: docs.map_or(AxolCompletionDocs::None, AxolCompletionDocs::Text),
+        import: None,
     })
 }
 

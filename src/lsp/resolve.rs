@@ -12,6 +12,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::thread;
 
 use fire::lexer::FireToken;
 
@@ -30,6 +31,9 @@ const MAX_STEPS: usize = 2000;
 const MAX_LIST_STEPS: usize = 20_000;
 const MAX_ITEM_STEPS: usize = 200;
 
+/// How many threads read the files of a project.
+const MAX_THREADS: usize = 8;
+
 /// How many of them may be waiting for another.
 const MAX_DEPTH: usize = 100;
 
@@ -44,13 +48,13 @@ pub struct AxolFile {
 
     /// Whether it is one of the std, whose text is in this program and not on the
     /// disk.
-    is_std: bool,
+    pub is_std: bool,
 
     /// Whether it has the methods of the values that are not objects.
     pub is_methods: bool,
 
     /// Where its imports are resolved.
-    package: Option<Rc<AxolPackage>>,
+    pub package: Option<Rc<AxolPackage>>,
     places: OnceCell<Vec<AxolTokenPlace>>,
 }
 
@@ -61,12 +65,25 @@ impl AxolFile {
         text: Arc<String>,
         package: Option<Rc<AxolPackage>>,
     ) -> Self {
+        let index = AxolIndex::new(&text);
+
+        Self::with_index(path, uri, text, package, index)
+    }
+
+    /// `index` is the one of `text`.
+    fn with_index(
+        path: PathBuf,
+        uri: Option<String>,
+        text: Arc<String>,
+        package: Option<Rc<AxolPackage>>,
+        index: AxolIndex,
+    ) -> Self {
         Self {
             is_std: false,
             is_methods: path == std_files::path_of(std_files::METHODS),
             path,
             uri,
-            index: AxolIndex::new(&text),
+            index,
             text,
             package,
             places: OnceCell::new(),
@@ -105,7 +122,7 @@ pub enum AxolMeaning {
 }
 
 /// What an expression gives, as far as it can be known.
-enum Value {
+pub(super) enum Value {
     /// What `import` gives.
     File(Rc<AxolFile>),
     Mod(Rc<AxolFile>, usize),
@@ -154,7 +171,7 @@ pub struct AxolCallee {
 }
 
 /// A member of a type.
-enum Member {
+pub(super) enum Member {
     Found(Rc<AxolFile>, usize),
     Missing,
 
@@ -181,6 +198,16 @@ pub struct AxolWorkspace {
     steps: Cell<usize>,
     depth: Cell<usize>,
 
+    /// Whether some answer is not there only because of a limit.
+    gave_up: Cell<bool>,
+
+    /// What each import leads to, by the file it is in: finding it looks at the
+    /// disk.
+    imports: RefCell<HashMap<(PathBuf, String), Option<Rc<AxolFile>>>>,
+
+    /// Why the `axol.toml` around the file can't be used.
+    pub problem: Option<String>,
+
     /// The symbols whose value is being found: one that needs itself has none.
     active: RefCell<Vec<(PathBuf, usize)>>,
 }
@@ -195,15 +222,8 @@ impl AxolWorkspace {
             path,
             package,
             packages,
+            problem,
         } = find_home(uri)?;
-
-        let package = package.map(|package| packages.insert(package));
-        let file = Rc::new(AxolFile::new(
-            path.clone(),
-            Some(uri.to_string()),
-            text.clone(),
-            package,
-        ));
 
         let open = documents
             .iter()
@@ -212,17 +232,50 @@ impl AxolWorkspace {
             })
             .collect();
 
+        let link = file_path(uri).and_then(|opened| find_link(&opened, &path));
+
         Some(Self {
-            link: file_path(uri).and_then(|opened| find_link(&opened, &path)),
+            link,
+            open,
+            problem,
+            ..Self::with_file(path, Some(uri.to_string()), text.clone(), package, packages)
+        })
+    }
+
+    /// Without an editor: `path` is canonical, and has this text.
+    pub fn of(
+        path: PathBuf,
+        text: Arc<String>,
+        package: Option<AxolPackage>,
+        packages: AxolPackages,
+    ) -> Self {
+        Self::with_file(path, None, text, package, packages)
+    }
+
+    fn with_file(
+        path: PathBuf,
+        uri: Option<String>,
+        text: Arc<String>,
+        package: Option<AxolPackage>,
+        packages: AxolPackages,
+    ) -> Self {
+        let package = package.map(|package| packages.insert(package));
+        let file = Rc::new(AxolFile::new(path.clone(), uri, text, package));
+
+        Self {
             files: RefCell::new(HashMap::from([(path, Some(file.clone()))])),
             file,
             std: RefCell::default(),
-            open,
+            open: HashMap::new(),
             packages,
+            link: None,
             steps: Cell::new(MAX_STEPS),
             depth: Cell::new(0),
+            gave_up: Cell::new(false),
+            imports: RefCell::default(),
+            problem: None,
             active: RefCell::default(),
-        })
+        }
     }
 
     /// The URI to give the editor for `file`. If it opened the project by a
@@ -361,6 +414,19 @@ impl AxolWorkspace {
         self.steps.set(left - (limit - self.steps.get()));
 
         found
+    }
+
+    /// Runs `look` with a limit of its own, whatever was used before: a search
+    /// through a whole project must not end in the middle of it. Whether
+    /// something is missing because of the limit is in `gave_up`.
+    pub(super) fn for_token<T>(&self, look: impl FnOnce() -> T) -> T {
+        self.steps.set(MAX_STEPS);
+        look()
+    }
+
+    /// Whether some answer since the start is not there because of a limit.
+    pub(super) fn gave_up(&self) -> bool {
+        self.gave_up.get()
     }
 
     /// What can come after the `.` in the token `dot`.
@@ -643,6 +709,11 @@ impl AxolWorkspace {
             .collect()
     }
 
+    /// Where the libraries of the project are.
+    pub(super) fn packages(&self) -> &AxolPackages {
+        &self.packages
+    }
+
     /// The text of a file, if it is open in the editor.
     pub fn open_text(&self, path: &Path) -> Option<&str> {
         self.open.get(path).map(|(_, text)| text.as_str())
@@ -651,12 +722,25 @@ impl AxolWorkspace {
     // Files.
 
     fn import(&self, file: &AxolFile, path: &str) -> Option<Rc<AxolFile>> {
+        self.step()?;
+
+        let key = (file.path.clone(), path.to_string());
+
+        if let Some(found) = self.imports.borrow().get(&key) {
+            return found.clone();
+        }
+
+        let found = self.find_import(file, path);
+
+        self.imports.borrow_mut().insert(key, found.clone());
+        found
+    }
+
+    fn find_import(&self, file: &AxolFile, path: &str) -> Option<Rc<AxolFile>> {
         let importer = AxolImporter {
             file: file.path.clone(),
             package: file.package.clone(),
         };
-
-        self.step()?;
 
         match resolve_import(path, &importer, &self.packages) {
             Ok(AxolImportTarget::Local { file, package }) => self.load(file, package),
@@ -729,31 +813,103 @@ impl AxolWorkspace {
             return file.clone();
         }
 
-        let found = match self.open.get(&path) {
-            Some((uri, text)) => Some((Some(uri.clone()), text.clone())),
-
-            None => fs::read_to_string(&path)
-                .ok()
-                .map(|text| (None, Arc::new(text))),
-        };
-
-        let file =
-            found.map(|(uri, text)| Rc::new(AxolFile::new(path.clone(), uri, text, Some(package))));
+        let file = self
+            .read(&path)
+            .map(|(uri, text)| Rc::new(AxolFile::new(path.clone(), uri, text, Some(package))));
 
         self.files.borrow_mut().insert(path, file.clone());
         file
     }
 
+    fn read(&self, path: &Path) -> Option<(Option<String>, Arc<String>)> {
+        match self.open.get(path) {
+            Some((uri, text)) => Some((Some(uri.clone()), text.clone())),
+
+            None => fs::read_to_string(path)
+                .ok()
+                .map(|text| (None, Arc::new(text))),
+        }
+    }
+
+    /// A file that was already read.
+    pub(super) fn loaded(&self, path: &Path) -> Option<Rc<AxolFile>> {
+        self.files.borrow().get(path).cloned().flatten()
+    }
+
+    /// Loads all these files, which are of `package`, if `is_wanted` says so of their
+    /// text. Almost all the time of a search in a project goes in reading the
+    /// tokens of its files, so that is done by many threads.
+    pub(super) fn load_all(
+        &self,
+        paths: &[PathBuf],
+        package: &Rc<AxolPackage>,
+        is_wanted: impl Fn(&str) -> bool,
+    ) {
+        let found: Vec<_> = paths
+            .iter()
+            .filter(|path| !self.files.borrow().contains_key(*path))
+            .filter_map(|path| Some((path, self.read(path)?)))
+            .filter(|(_, (_, text))| is_wanted(text))
+            .collect();
+
+        let threads = thread::available_parallelism()
+            .map_or(1, |count| count.get())
+            .clamp(1, MAX_THREADS);
+
+        let size = found.len().div_ceil(threads).max(1);
+        let texts: Vec<&str> = found.iter().map(|(_, (_, text))| text.as_str()).collect();
+
+        let indexes: Vec<AxolIndex> = thread::scope(|scope| {
+            let workers: Vec<_> = texts
+                .chunks(size)
+                .map(|texts| {
+                    scope.spawn(|| {
+                        texts
+                            .iter()
+                            .map(|text| AxolIndex::new(text))
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+
+            workers
+                .into_iter()
+                .flat_map(|worker| match worker.join() {
+                    Ok(indexes) => indexes,
+                    Err(panic) => std::panic::resume_unwind(panic),
+                })
+                .collect()
+        });
+
+        for ((path, (uri, text)), index) in found.into_iter().zip(indexes) {
+            let file = AxolFile::with_index(path.clone(), uri, text, Some(package.clone()), index);
+
+            self.files
+                .borrow_mut()
+                .insert(path.clone(), Some(Rc::new(file)));
+        }
+    }
+
     // Values.
 
     fn step(&self) -> Option<()> {
-        self.steps.set(self.steps.get().checked_sub(1)?);
-        Some(())
+        match self.steps.get().checked_sub(1) {
+            Some(left) => {
+                self.steps.set(left);
+                Some(())
+            }
+
+            None => {
+                self.gave_up.set(true);
+                None
+            }
+        }
     }
 
     /// What the expression made of these tokens gives.
-    fn evaluate(&self, file: &Rc<AxolFile>, tokens: AxolTokens) -> Option<Value> {
+    pub(super) fn evaluate(&self, file: &Rc<AxolFile>, tokens: AxolTokens) -> Option<Value> {
         if self.depth.get() >= MAX_DEPTH {
+            self.gave_up.set(true);
             return None;
         }
 
@@ -856,17 +1012,11 @@ impl AxolWorkspace {
                 return self.method(builtin, name);
             }
 
-            // `io.keys()`. A name of its own would win.
-            Value::File(file) if !is_colon => {
-                let own = last_named(&file.index, file.index.globals(), name);
-
-                return own.is_none().then(|| self.method("Module", name))?;
-            }
-
-            Value::Mod(file, symbol) if !is_colon => {
-                let own = last_named(&file.index, file.index.members(*symbol), name);
-
-                return own.is_none().then(|| self.method("Module", name))?;
+            // `io.keys()`. A name of its own wins: `m.x` is `m:x`.
+            Value::File(..) | Value::Mod(..) if !is_colon => {
+                return self
+                    .member(value, name, true)
+                    .or_else(|| self.method("Module", name));
             }
 
             _ => return None,
@@ -891,7 +1041,7 @@ impl AxolWorkspace {
 
     /// Looks for a member in a type and in what it extends. Its own win, and
     /// then those of the last supertype.
-    fn find_member(&self, file: &Rc<AxolFile>, symbol: usize, name: &str) -> Member {
+    pub(super) fn find_member(&self, file: &Rc<AxolFile>, symbol: usize, name: &str) -> Member {
         let index = &file.index;
 
         if let Some(found) = last_named(index, index.members(symbol), name) {
@@ -899,6 +1049,7 @@ impl AxolWorkspace {
         }
 
         if self.step().is_none() || self.depth.get() >= MAX_DEPTH {
+            self.gave_up.set(true);
             return Member::Unknown;
         }
 

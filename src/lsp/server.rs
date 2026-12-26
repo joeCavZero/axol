@@ -11,14 +11,23 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::analyze::{AxolLspDiagnostic, AxolSeverity, MIN_STACK, analyze, isolated, log};
+use super::analyze::{
+    AxolIssue, AxolLspDiagnostic, AxolSeverity, MIN_STACK, analyze, isolated, log,
+};
 use super::arguments::{AxolArguments, arguments};
 use super::complete::{AxolCompletion, AxolCompletionDocs, complete, file_docs};
 use super::features::{AxolHover, AxolLocation, AxolOutline, definition, hover, outline};
+use super::fixes::{AxolFix, ORGANIZE_IMPORTS, QUICK_FIX, fixes};
 use super::json::Json;
+use super::lenses::{AxolAction, AxolLens, lenses};
+use super::moves::moves;
 use super::position::{AxolLspPosition, AxolLspRange};
+use super::references::{AxolProjectSymbol, highlights, references, symbols};
+use super::rename::{AxolRenamedFile, prepare_rename, rename};
 use super::resolve::AxolWorkspace;
 use super::transport::{read_message, write_message};
+use super::warnings::AxolWarningKind;
+use crate::project::MANIFEST;
 
 /// How long without changes before checking.
 const QUIET: Duration = Duration::from_millis(150);
@@ -27,6 +36,12 @@ const PARSE_ERROR: i64 = -32700;
 const INVALID_REQUEST: i64 = -32600;
 const METHOD_NOT_FOUND: i64 = -32601;
 const NOT_INITIALIZED: i64 = -32002;
+
+/// The request is right, but can't be done: the editor shows the message.
+const REQUEST_FAILED: i64 = -32803;
+
+/// The group of the uses that a person has to confirm.
+const UNCERTAIN: &str = "uncertain";
 
 /// Speaks LSP on stdin and stdout until the editor leaves. Returns the exit
 /// code: 0 if it asked for `shutdown` first, else 1.
@@ -93,16 +108,92 @@ struct Document {
     version: Json,
 }
 
+/// What the editor can do, as it said in `initialize`.
+#[derive(Debug, Default, Clone, Copy)]
+struct Editor {
+    /// Whether it can be asked to tell when files change on disk.
+    can_watch: bool,
+
+    /// Whether it takes a parameter as a part of the signature, and not only as a
+    /// text to look for in it.
+    has_label_offsets: bool,
+
+    /// Whether it takes changes with the version of each file.
+    has_document_changes: bool,
+
+    /// Whether it can ask before some of the changes.
+    has_annotations: bool,
+
+    /// Whether it has the commands of the buttons, which are not in the protocol.
+    has_commands: bool,
+
+    /// Whether it can be told to ask for the buttons again.
+    can_refresh: bool,
+}
+
+impl Editor {
+    fn new(params: &Json) -> Self {
+        let has = |names: &[&str]| {
+            params.get("capabilities").and_then(|all| all.at(names)) == Some(&Json::Bool(true))
+        };
+
+        let edit = params.at(&["capabilities", "workspace", "workspaceEdit"]);
+        let has_document_changes = has(&["workspace", "workspaceEdit", "documentChanges"]);
+
+        Self {
+            can_watch: has(&["workspace", "didChangeWatchedFiles", "dynamicRegistration"]),
+
+            has_label_offsets: has(&[
+                "textDocument",
+                "signatureHelp",
+                "signatureInformation",
+                "parameterInformation",
+                "labelOffsetSupport",
+            ]),
+
+            has_document_changes,
+
+            // Only `documentChanges` can have them.
+            has_annotations: has_document_changes
+                && matches!(
+                    edit.and_then(|edit| edit.get("changeAnnotationSupport")),
+                    Some(Json::Object(_))
+                ),
+
+            has_commands: params.at(&["initializationOptions", "runButtons"])
+                == Some(&Json::Bool(true)),
+
+            can_refresh: has(&["workspace", "codeLens", "refreshSupport"]),
+        }
+    }
+}
+
+/// The folders that the editor opened: one, or many in new editors.
+fn read_folders(params: &Json) -> Vec<String> {
+    match params.get("workspaceFolders").and_then(Json::as_array) {
+        Some(folders) => folders
+            .iter()
+            .filter_map(|folder| folder.get("uri")?.as_str())
+            .map(String::from)
+            .collect(),
+
+        None => params
+            .get("rootUri")
+            .and_then(Json::as_str)
+            .map(String::from)
+            .into_iter()
+            .collect(),
+    }
+}
+
 struct AxolServer<W: Write> {
     output: W,
     state: State,
 
-    /// Whether the editor can be asked to tell when files change on disk.
-    can_watch: bool,
+    editor: Editor,
 
-    /// Whether the editor takes a parameter as a part of the signature, and not
-    /// only as a text to look for in it.
-    has_label_offsets: bool,
+    /// The URIs of the folders that the editor opened.
+    folders: Vec<String>,
 
     /// The documentation of the last list of what can be written, which the
     /// editor asks for one by one, and the number of that list.
@@ -122,8 +213,8 @@ impl<W: Write> AxolServer<W> {
         Self {
             output,
             state: State::Starting,
-            can_watch: false,
-            has_label_offsets: false,
+            editor: Editor::default(),
+            folders: Vec::new(),
             docs: Vec::new(),
             list: 0,
             documents: BTreeMap::new(),
@@ -207,23 +298,9 @@ impl<W: Write> AxolServer<W> {
         match (self.state, method) {
             (State::Starting, "initialize") => {
                 self.state = State::Running;
-                self.can_watch = params.at(&[
-                    "capabilities",
-                    "workspace",
-                    "didChangeWatchedFiles",
-                    "dynamicRegistration",
-                ]) == Some(&Json::Bool(true));
-
-                self.has_label_offsets = params.at(&[
-                    "capabilities",
-                    "textDocument",
-                    "signatureHelp",
-                    "signatureInformation",
-                    "parameterInformation",
-                    "labelOffsetSupport",
-                ]) == Some(&Json::Bool(true));
-
-                self.answer(id, capabilities())
+                self.editor = Editor::new(params);
+                self.folders = read_folders(params);
+                self.answer(id, capabilities(self.editor.has_commands))
             }
 
             (State::Starting, _) => {
@@ -306,9 +383,162 @@ impl<W: Write> AxolServer<W> {
                     arguments(documents, uri, position?)
                 });
 
-                let answer = found.map(|found| arguments_json(&found, self.has_label_offsets));
+                let answer =
+                    found.map(|found| arguments_json(&found, self.editor.has_label_offsets));
 
                 self.answer(id, answer.unwrap_or(Json::Null))
+            }
+
+            (State::Running, "textDocument/references") => {
+                let with_declaration =
+                    params.at(&["context", "includeDeclaration"]) == Some(&Json::Bool(true));
+
+                let found = self.look(params, move |documents, uri, position| {
+                    references(
+                        &AxolWorkspace::new(documents, uri)?,
+                        position?,
+                        with_declaration,
+                    )
+                });
+
+                let answer =
+                    found.map(|found| Json::Array(found.iter().map(location_json).collect()));
+
+                self.answer(id, answer.unwrap_or(Json::Null))
+            }
+
+            (State::Running, "textDocument/documentHighlight") => {
+                let answer = self.look_at(params, |workspace, position| {
+                    highlights(workspace, position?).map(|found| highlights_json(&found))
+                });
+
+                self.answer(id, answer.unwrap_or(Json::Null))
+            }
+
+            (State::Running, "workspace/symbol") => {
+                let query = params.get("query").and_then(Json::as_str).unwrap_or("");
+                let query = query.to_string();
+                let folders = self.folders.clone();
+                let documents = self.texts();
+
+                let found = isolated(MIN_STACK, move || symbols(&documents, &folders, &query));
+
+                let found = found.unwrap_or_default();
+
+                self.answer(id, Json::Array(found.iter().map(symbol_json).collect()))
+            }
+
+            (State::Running, "textDocument/prepareRename") => {
+                let found = self.look(params, |documents, uri, position| {
+                    Some(prepare_rename(
+                        &AxolWorkspace::new(documents, uri)?,
+                        position?,
+                    ))
+                });
+
+                match found {
+                    Some(Ok(range)) => self.answer(id, range_json(range)),
+                    Some(Err(problem)) => self.refuse(id, REQUEST_FAILED, &problem),
+                    None => self.answer(id, Json::Null),
+                }
+            }
+
+            (State::Running, "textDocument/codeAction") => {
+                let only: Option<Vec<String>> = params
+                    .at(&["context", "only"])
+                    .and_then(Json::as_array)
+                    .map(|kinds| {
+                        kinds
+                            .iter()
+                            .filter_map(Json::as_str)
+                            .map(String::from)
+                            .collect()
+                    });
+
+                // `source` asks for all those that start with it.
+                let is_wanted = move |kind: &str| {
+                    only.as_ref().is_none_or(|only| {
+                        only.iter().any(|wanted| {
+                            wanted.is_empty()
+                                || kind
+                                    .strip_prefix(wanted.as_str())
+                                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+                        })
+                    })
+                };
+
+                let range = read_range(params);
+
+                let found = self.look(params, move |documents, uri, _| {
+                    Some(fixes(documents, uri, range?, is_wanted))
+                });
+
+                let answer = found.unwrap_or_default();
+                let answer = answer
+                    .into_iter()
+                    .map(|fix| self.fix_json(uri_of(params), fix));
+
+                self.answer(id, Json::Array(answer.collect()))
+            }
+
+            (State::Running, "textDocument/codeLens") => {
+                let found = if self.editor.has_commands {
+                    self.look(params, |documents, uri, _| Some(lenses(documents, uri)))
+                } else {
+                    None
+                };
+
+                let found = found.unwrap_or_default();
+
+                self.answer(id, Json::Array(found.iter().map(lens_json).collect()))
+            }
+
+            (State::Running, "workspace/willRenameFiles") => {
+                let renamed = read_renamed(params);
+                let documents = self.texts();
+
+                let found = isolated(MIN_STACK, move || moves(&documents, &renamed));
+                let found = found.unwrap_or_default();
+
+                let files: Vec<(String, Vec<Json>)> = found
+                    .files
+                    .into_iter()
+                    .map(|(uri, edits)| {
+                        let edits = edits.iter().map(|edit| edit_json(edit.range, &edit.text));
+
+                        (uri, edits.collect())
+                    })
+                    .collect();
+
+                let answer = if files.is_empty() {
+                    Json::Null
+                } else {
+                    self.workspace_edit(files)
+                };
+
+                self.answer(id, answer)?;
+
+                if found.warnings.is_empty() {
+                    return Ok(());
+                }
+
+                self.show_warning(&found.warnings.join("\n"))
+            }
+
+            (State::Running, "textDocument/rename") => {
+                let new = params.get("newName").and_then(Json::as_str).unwrap_or("");
+                let new = new.to_string();
+                let text = new.clone();
+
+                let found = self.look(params, move |documents, uri, position| {
+                    Some(rename(documents, uri, position?, &text))
+                });
+
+                match found {
+                    Some(Ok(files)) => self.answer_rename(id, &files, &new),
+                    Some(Err(problem)) => self.refuse(id, REQUEST_FAILED, &problem),
+                    None => self.refuse(id, REQUEST_FAILED, "nothing can be renamed here"),
+                }
             }
 
             (State::Running, _) => {
@@ -352,6 +582,157 @@ impl<W: Write> AxolServer<W> {
         }
     }
 
+    /// Answers with what to change for a name to be `new`. What is not certain is
+    /// left for the person to confirm, or else out, and they are told.
+    fn answer_rename(&mut self, id: Json, files: &[AxolRenamedFile], new: &str) -> io::Result<()> {
+        let uncertain = || {
+            let changes = files.iter().flat_map(|file| &file.changes);
+
+            changes.filter(|change| !change.certain)
+        };
+
+        let asks = self.editor.has_annotations && uncertain().next().is_some();
+        let mut changed = Vec::new();
+
+        for file in files {
+            let edits: Vec<Json> = file
+                .changes
+                .iter()
+                .filter(|change| change.certain || asks)
+                .map(|change| {
+                    let mut edit = edit_json(change.range, new);
+
+                    if let Json::Object(fields) = &mut edit
+                        && !change.certain
+                    {
+                        fields.push(("annotationId".to_string(), Json::string(UNCERTAIN)));
+                    }
+
+                    edit
+                })
+                .collect();
+
+            if !edits.is_empty() {
+                changed.push((file.uri.clone(), edits));
+            }
+        }
+
+        let mut edit = self.workspace_edit(changed);
+
+        if let Json::Object(fields) = &mut edit
+            && asks
+        {
+            let annotation = Json::object([
+                ("label", Json::string("The type of the value is not known")),
+                ("needsConfirmation", Json::Bool(true)),
+            ]);
+
+            fields.push((
+                "changeAnnotations".to_string(),
+                Json::object([(UNCERTAIN, annotation)]),
+            ));
+        }
+
+        self.answer(id, edit)?;
+
+        match uncertain().next() {
+            Some(first) if !asks => {
+                let count = uncertain().count();
+
+                let uses = if count == 1 {
+                    "1 use was".to_string()
+                } else {
+                    format!("{count} uses were")
+                };
+
+                self.show_warning(&format!(
+                    "{uses} not renamed, because the type of the value is not known: see {}",
+                    first.place
+                ))
+            }
+
+            _ => Ok(()),
+        }
+    }
+
+    fn fix_json(&self, uri: &str, fix: AxolFix) -> Json {
+        let edits = fix
+            .edits
+            .iter()
+            .map(|edit| edit_json(edit.range, &edit.text))
+            .collect();
+
+        let mut fields = vec![
+            ("title".to_string(), Json::string(fix.title)),
+            ("kind".to_string(), Json::string(fix.kind)),
+            (
+                "edit".to_string(),
+                self.workspace_edit(vec![(uri.to_string(), edits)]),
+            ),
+        ];
+
+        if let Some(problem) = &fix.problem {
+            fields.push((
+                "diagnostics".to_string(),
+                Json::Array(vec![diagnostic_json(problem)]),
+            ));
+        }
+
+        Json::Object(fields)
+    }
+
+    /// Changes for the editor to make, with the version of the files that are
+    /// open: if one changed since then, it makes none.
+    fn workspace_edit(&self, files: Vec<(String, Vec<Json>)>) -> Json {
+        if !self.editor.has_document_changes {
+            let changes = files
+                .into_iter()
+                .map(|(uri, edits)| (uri, Json::Array(edits)))
+                .collect();
+
+            return Json::object([("changes", Json::Object(changes))]);
+        }
+
+        let changes = files.into_iter().map(|(uri, edits)| {
+            let version = match self.documents.get(&uri) {
+                Some(document) => document.version.clone(),
+                None => Json::Null,
+            };
+
+            Json::object([
+                (
+                    "textDocument",
+                    Json::object([("uri", Json::string(uri)), ("version", version)]),
+                ),
+                ("edits", Json::Array(edits)),
+            ])
+        });
+
+        Json::object([("documentChanges", Json::Array(changes.collect()))])
+    }
+
+    fn show_warning(&mut self, message: &str) -> io::Result<()> {
+        self.send(Json::object([
+            ("jsonrpc", Json::string("2.0")),
+            ("method", Json::string("window/showMessage")),
+            (
+                "params",
+                Json::object([
+                    ("type", Json::number(2)),
+                    ("message", Json::string(message)),
+                ]),
+            ),
+        ]))
+    }
+
+    /// The open files, by URI.
+    fn texts(&self) -> Vec<(String, Arc<String>)> {
+        self.documents
+            .iter()
+            .map(|(uri, document)| (uri.clone(), document.text.clone()))
+            .collect()
+    }
+
     /// `look`, with the files that the open one reaches.
     fn look_at(
         &self,
@@ -379,11 +760,7 @@ impl<W: Write> AxolServer<W> {
             return None;
         }
 
-        let documents: Vec<(String, Arc<String>)> = self
-            .documents
-            .iter()
-            .map(|(uri, document)| (uri.clone(), document.text.clone()))
-            .collect();
+        let documents = self.texts();
 
         isolated(MIN_STACK, move || answer(&documents, &uri, position)).flatten()
     }
@@ -396,7 +773,7 @@ impl<W: Write> AxolServer<W> {
         let uri = params.at(&["textDocument", "uri"]).and_then(Json::as_str);
 
         match (method, uri) {
-            ("initialized", _) if self.can_watch => return self.watch_files(),
+            ("initialized", _) if self.editor.can_watch => return self.watch_files(),
 
             ("textDocument/didOpen", Some(uri)) => {
                 match params.at(&["textDocument", "text"]).and_then(Json::as_str) {
@@ -437,6 +814,11 @@ impl<W: Write> AxolServer<W> {
                 for uri in uris {
                     self.check_later(uri);
                 }
+
+                // It says which file is the entry.
+                if self.editor.has_commands && self.editor.can_refresh && has_manifest(params) {
+                    return self.refresh_lenses();
+                }
             }
 
             _ => {}
@@ -476,12 +858,12 @@ impl<W: Write> AxolServer<W> {
 
         let uri = self.waiting.remove(0);
 
-        let (text, version) = match self.documents.get(&uri) {
-            Some(document) => (document.text.clone(), document.version.clone()),
+        let version = match self.documents.get(&uri) {
+            Some(document) => document.version.clone(),
             None => return Ok(()),
         };
 
-        let diagnostics = analyze(&uri, &text);
+        let diagnostics = analyze(&self.texts(), &uri);
 
         self.publish(&uri, Some(version), &diagnostics)
     }
@@ -538,6 +920,14 @@ impl<W: Write> AxolServer<W> {
         ]))
     }
 
+    fn refresh_lenses(&mut self) -> io::Result<()> {
+        self.send(Json::object([
+            ("jsonrpc", Json::string("2.0")),
+            ("id", Json::string("axol-lenses")),
+            ("method", Json::string("workspace/codeLens/refresh")),
+        ]))
+    }
+
     fn answer(&mut self, id: Json, result: Json) -> io::Result<()> {
         self.send(Json::object([
             ("jsonrpc", Json::string("2.0")),
@@ -565,37 +955,73 @@ impl<W: Write> AxolServer<W> {
     }
 }
 
-fn capabilities() -> Json {
-    Json::object([
+/// What this server does. The buttons are only for who `has_commands`.
+fn capabilities(has_commands: bool) -> Json {
+    let filter = |glob: &str, matches: &str| {
+        let pattern = Json::object([
+            ("glob", Json::string(glob)),
+            ("matches", Json::string(matches)),
+        ]);
+
+        Json::object([("scheme", Json::string("file")), ("pattern", pattern)])
+    };
+
+    // A folder may have files inside.
+    let renamed = Json::Array(vec![filter("**/*.fire", "file"), filter("**", "folder")]);
+
+    let mut provided = Json::object([
+        ("positionEncoding", Json::string("utf-16")),
         (
-            "capabilities",
+            "textDocumentSync",
             Json::object([
-                ("positionEncoding", Json::string("utf-16")),
-                (
-                    "textDocumentSync",
-                    Json::object([
-                        ("openClose", Json::Bool(true)),
-                        // The whole text, not only what changed.
-                        ("change", Json::number(1)),
-                        ("save", Json::Bool(true)),
-                    ]),
-                ),
-                ("hoverProvider", Json::Bool(true)),
-                ("definitionProvider", Json::Bool(true)),
-                ("documentSymbolProvider", Json::Bool(true)),
-                (
-                    "completionProvider",
-                    Json::object([
-                        ("triggerCharacters", strings(&[":", ".", "\"", "/", "@"])),
-                        ("resolveProvider", Json::Bool(true)),
-                    ]),
-                ),
-                (
-                    "signatureHelpProvider",
-                    Json::object([("triggerCharacters", strings(&["(", ","]))]),
-                ),
+                ("openClose", Json::Bool(true)),
+                // The whole text, not only what changed.
+                ("change", Json::number(1)),
+                ("save", Json::Bool(true)),
             ]),
         ),
+        ("hoverProvider", Json::Bool(true)),
+        ("definitionProvider", Json::Bool(true)),
+        ("documentSymbolProvider", Json::Bool(true)),
+        ("referencesProvider", Json::Bool(true)),
+        ("documentHighlightProvider", Json::Bool(true)),
+        ("workspaceSymbolProvider", Json::Bool(true)),
+        (
+            "codeActionProvider",
+            Json::object([("codeActionKinds", strings(&[QUICK_FIX, ORGANIZE_IMPORTS]))]),
+        ),
+        (
+            "renameProvider",
+            Json::object([("prepareProvider", Json::Bool(true))]),
+        ),
+        (
+            "workspace",
+            Json::object([(
+                "fileOperations",
+                Json::object([("willRename", Json::object([("filters", renamed)]))]),
+            )]),
+        ),
+        (
+            "completionProvider",
+            Json::object([
+                ("triggerCharacters", strings(&[":", ".", "\"", "/", "@"])),
+                ("resolveProvider", Json::Bool(true)),
+            ]),
+        ),
+        (
+            "signatureHelpProvider",
+            Json::object([("triggerCharacters", strings(&["(", ","]))]),
+        ),
+    ]);
+
+    if has_commands && let Json::Object(fields) = &mut provided {
+        let options = Json::object([("resolveProvider", Json::Bool(false))]);
+
+        fields.push(("codeLensProvider".to_string(), options));
+    }
+
+    Json::object([
+        ("capabilities", provided),
         (
             "serverInfo",
             Json::object([
@@ -610,9 +1036,81 @@ fn strings(texts: &[&str]) -> Json {
     Json::Array(texts.iter().map(|text| Json::string(*text)).collect())
 }
 
+/// The file that a request is about.
+fn uri_of(params: &Json) -> &str {
+    params
+        .at(&["textDocument", "uri"])
+        .and_then(Json::as_str)
+        .unwrap_or_default()
+}
+
+/// The old and the new URI of each file of a `willRenameFiles`.
+fn read_renamed(params: &Json) -> Vec<(String, String)> {
+    let files = params.get("files").and_then(Json::as_array);
+
+    files
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|file| {
+            let uri = |name: &str| Some(file.get(name)?.as_str()?.to_string());
+
+            Some((uri("oldUri")?, uri("newUri")?))
+        })
+        .collect()
+}
+
+/// Whether an `axol.toml` is among the files that changed on disk.
+fn has_manifest(params: &Json) -> bool {
+    let changes = params.get("changes").and_then(Json::as_array);
+
+    changes.unwrap_or_default().iter().any(|change| {
+        let uri = change.get("uri").and_then(Json::as_str);
+
+        uri.is_some_and(|uri| uri.ends_with(MANIFEST))
+    })
+}
+
+/// A button. Its command gets the folder and what to run there, and it is the editor
+/// that makes the call: nothing here is a line for a shell.
+fn lens_json(lens: &AxolLens) -> Json {
+    let (command, what) = match &lens.action {
+        AxolAction::Run(None) => ("axol.run", Json::Null),
+        AxolAction::Run(Some(file)) => ("axol.run", Json::string(file.clone())),
+        AxolAction::Test(name) => ("axol.test", Json::string(name.clone())),
+    };
+
+    let arguments = vec![Json::string(lens.folder.clone()), what];
+
+    Json::object([
+        ("range", range_json(lens.range)),
+        (
+            "command",
+            Json::object([
+                ("title", Json::string(lens.title)),
+                ("command", Json::string(command)),
+                ("arguments", Json::Array(arguments)),
+            ]),
+        ),
+    ])
+}
+
 /// The `position` of a request; `None` if it makes no sense.
 fn read_position(params: &Json) -> Option<AxolLspPosition> {
-    let part = |name: &str| match params.at(&["position", name]) {
+    position_of(params.get("position")?)
+}
+
+/// The `range` of a request.
+fn read_range(params: &Json) -> Option<AxolLspRange> {
+    let end = |name: &str| position_of(params.at(&["range", name])?);
+
+    Some(AxolLspRange {
+        start: end("start")?,
+        end: end("end")?,
+    })
+}
+
+fn position_of(json: &Json) -> Option<AxolLspPosition> {
+    let part = |name: &str| match json.get(name) {
         Some(Json::Number(number)) => number.parse().ok(),
         _ => None,
     };
@@ -681,6 +1179,13 @@ fn completion_json(item: &AxolCompletion, range: AxolLspRange, list: i64, index:
         fields.push(("detail", Json::string(item.detail.clone())));
     }
 
+    if let Some(import) = &item.import {
+        fields.push((
+            "additionalTextEdits",
+            Json::Array(vec![edit_json(import.range, &import.text)]),
+        ));
+    }
+
     // Next to the name, in the editors that have it.
     if !(item.arguments.is_empty() && item.owners.is_empty()) {
         fields.push((
@@ -745,6 +1250,39 @@ fn location_json(location: &AxolLocation) -> Json {
     ])
 }
 
+fn edit_json(range: AxolLspRange, text: &str) -> Json {
+    Json::object([
+        ("range", range_json(range)),
+        ("newText", Json::string(text)),
+    ])
+}
+
+/// Each use, and whether it gives a value to the name.
+fn highlights_json(uses: &[(AxolLspRange, bool)]) -> Json {
+    let uses = uses.iter().map(|(range, is_write)| {
+        Json::object([
+            ("range", range_json(*range)),
+            ("kind", Json::number(if *is_write { 3 } else { 2 })),
+        ])
+    });
+
+    Json::Array(uses.collect())
+}
+
+fn symbol_json(symbol: &AxolProjectSymbol) -> Json {
+    let mut fields = vec![
+        ("name".to_string(), Json::string(symbol.name.clone())),
+        ("kind".to_string(), Json::number(symbol.kind as i64)),
+        ("location".to_string(), location_json(&symbol.location)),
+    ];
+
+    if let Some(owner) = &symbol.owner {
+        fields.push(("containerName".to_string(), Json::string(owner.clone())));
+    }
+
+    Json::Object(fields)
+}
+
 /// The tree has a limit of levels, so this may be recursive.
 fn outline_json(symbols: &[AxolOutline]) -> Json {
     let symbols = symbols.iter().map(|symbol| {
@@ -766,10 +1304,28 @@ fn diagnostic_json(diagnostic: &AxolLspDiagnostic) -> Json {
         AxolSeverity::Warning => 2,
     };
 
-    Json::object([
-        ("range", range_json(diagnostic.range)),
-        ("severity", Json::number(severity)),
-        ("source", Json::string("axol")),
-        ("message", Json::string(diagnostic.message.clone())),
-    ])
+    let mut fields = vec![
+        ("range".to_string(), range_json(diagnostic.range)),
+        ("severity".to_string(), Json::number(severity)),
+        ("source".to_string(), Json::string("axol")),
+        (
+            "message".to_string(),
+            Json::string(diagnostic.message.clone()),
+        ),
+    ];
+
+    let is_unused = matches!(
+        diagnostic.issue,
+        AxolIssue::Warning(
+            AxolWarningKind::UnusedImport | AxolWarningKind::UnusedLocal,
+            _
+        )
+    );
+
+    // `DiagnosticTag.Unnecessary`: the editor fades it.
+    if is_unused {
+        fields.push(("tags".to_string(), Json::Array(vec![Json::number(1)])));
+    }
+
+    Json::Object(fields)
 }

@@ -48,6 +48,8 @@ name in a file.
 ```text
 axol test               # every test
 axol test square        # the ones with "square" in file::function
+axol test --exact tests/geometry.fire::test_square   # only this one
+axol test --exact tests/geometry.fire                # the ones of this file
 ```
 
 ```text
@@ -64,11 +66,14 @@ Files run in order of path, and the tests of a file in the order they are
 written. Results, errors and what the tests print all go to stdout.
 
 The exit code is 1 if anything failed. Without tests, or if the name matches
-none, it prints `no tests found` and the exit code is 0.
+none, it prints `no tests found` and the exit code is 0. With `--exact`, a name that
+does not exist is an error.
 
 A file that does not compile counts as one failure, and the other files still
 run. If it has a syntax error, it fails even when you ask for other tests by
-name: Axol can't tell which tests it has.
+name: Axol can't tell which tests it has. `--exact` does not read the other files.
+
+In VS Code, [buttons over the tests](editor.md#run-and-test) run them.
 
 ## Each test starts over
 

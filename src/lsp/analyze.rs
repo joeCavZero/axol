@@ -7,11 +7,14 @@ use std::sync::Arc;
 use std::thread;
 
 use fire::lexer::{FireToken, lex_source};
+use fire::parser::parse_program;
 use fire::prelude::*;
 
 use super::position::{AxolLspRange, range_of};
+use super::resolve::AxolWorkspace;
 use super::std_files::is_std_file;
 use super::uri::file_path;
+use super::warnings::{AxolWarningKind, AxolWarnings};
 use crate::check::check_source;
 use crate::debug::error::{AxolProblem, problems};
 use crate::execute::{AxolEnvironment, AxolRunOptions, prepare};
@@ -60,6 +63,53 @@ pub struct AxolLspDiagnostic {
     pub range: AxolLspRange,
     pub severity: AxolSeverity,
     pub message: String,
+    pub issue: AxolIssue,
+}
+
+/// What a problem is, for those that something can be done about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AxolIssue {
+    /// Nothing is declared with this name.
+    UnknownName {
+        name: String,
+
+        /// Whether it is what is assigned to.
+        is_target: bool,
+    },
+
+    /// After what the error points at.
+    MissingSemicolon,
+
+    /// With the first token of what it is about.
+    Warning(AxolWarningKind, usize),
+    Other,
+}
+
+impl AxolIssue {
+    /// The one of an error of the compiler, which only has a text.
+    fn of(message: &str) -> Self {
+        let name = |start: &str| message.strip_prefix(start)?.strip_suffix('\'');
+
+        if let Some(name) = name("unknown value '") {
+            return Self::UnknownName {
+                name: name.to_string(),
+                is_target: false,
+            };
+        }
+
+        if let Some(name) = name("unknown assignment target '") {
+            return Self::UnknownName {
+                name: name.to_string(),
+                is_target: true,
+            };
+        }
+
+        if message.starts_with("missing ';'") {
+            return Self::MissingSemicolon;
+        }
+
+        Self::Other
+    }
 }
 
 /// Writes a line to stderr: stdout belongs to the protocol. A closed stderr
@@ -68,9 +118,87 @@ pub fn log(message: &str) {
     let _ = writeln!(io::stderr(), "axol lsp: {message}");
 }
 
-/// The diagnostics of the open file `uri`, whose text in the editor is
-/// `text`. Nothing of the program runs.
-pub fn analyze(uri: &str, text: &Arc<String>) -> Vec<AxolLspDiagnostic> {
+/// The diagnostics of `uri`, one of the open `documents`: the errors, and then the
+/// warnings. Nothing of the program runs.
+pub fn analyze(documents: &[(String, Arc<String>)], uri: &str) -> Vec<AxolLspDiagnostic> {
+    let Some((_, text)) = documents.iter().find(|(open, _)| open == uri) else {
+        return Vec::new();
+    };
+
+    let mut found = errors(uri, text);
+
+    // With a syntax error, what is not used may only be missing.
+    let is_sound = is_checked(uri) && (found.is_empty() || parses(text));
+
+    if is_sound {
+        let documents = documents.to_vec();
+        let uri = uri.to_string();
+
+        let warnings = isolated(MIN_STACK, move || {
+            AxolWorkspace::new(&documents, &uri)
+                .map(|workspace| warnings(&workspace))
+                .unwrap_or_default()
+        });
+
+        found.extend(warnings.unwrap_or_default());
+    }
+
+    found
+}
+
+fn warnings(workspace: &AxolWorkspace) -> Vec<AxolLspDiagnostic> {
+    let file = &workspace.file;
+    let places = file.places();
+
+    AxolWarnings::new(workspace)
+        .of(file)
+        .into_iter()
+        .map(|warning| {
+            let (start, end) = warning.tokens;
+
+            AxolLspDiagnostic {
+                range: AxolLspRange {
+                    start: places[start].range.start,
+                    end: places[end.max(start + 1) - 1].range.end,
+                },
+                severity: AxolSeverity::Warning,
+                message: warning.message,
+                issue: AxolIssue::Warning(warning.kind, start),
+            }
+        })
+        .collect()
+}
+
+/// Whether the file is one that has diagnostics, and the rules for it are known.
+fn is_checked(uri: &str) -> bool {
+    matches!(find_place(uri), Place::Checked(_))
+}
+
+/// Whether `text` has no lexical or syntax errors, and is not too deep to know.
+pub fn parses(text: &Arc<String>) -> bool {
+    let scanned = text.clone();
+
+    let Some(Scan::Tokens(tokens)) = isolated(MIN_STACK, move || scan(&scanned)) else {
+        return false;
+    };
+
+    let source = text.to_string();
+
+    isolated(stack_for(tokens), move || {
+        lex_source(source, 0).and_then(parse_program).is_ok()
+    })
+    .unwrap_or(false)
+}
+
+/// The stack that the compiler needs for a file with so many tokens.
+fn stack_for(tokens: usize) -> usize {
+    tokens
+        .saturating_mul(STACK_PER_TOKEN)
+        .clamp(MIN_STACK, MAX_STACK)
+}
+
+/// The errors of the file `uri` if its text were `text`, as `axol check` finds them.
+pub fn errors(uri: &str, text: &Arc<String>) -> Vec<AxolLspDiagnostic> {
     let file = match find_place(uri) {
         Place::NotFire | Place::Downloaded(_) | Place::Std(_) => return Vec::new(),
         Place::BadProject(problem) => return vec![error(text, problem, None)],
@@ -87,19 +215,16 @@ pub fn analyze(uri: &str, text: &Arc<String>) -> Vec<AxolLspDiagnostic> {
                 range: range_of(text, Some(&position)),
                 severity: AxolSeverity::Warning,
                 message: TOO_DEEP.to_string(),
+                issue: AxolIssue::Other,
             }];
         }
 
         None => return Vec::new(),
     };
 
-    let stack = tokens
-        .saturating_mul(STACK_PER_TOKEN)
-        .clamp(MIN_STACK, MAX_STACK);
-
     let source = text.clone();
 
-    let problems = match isolated(stack, move || find_problems(file, &source)) {
+    let problems = match isolated(stack_for(tokens), move || find_problems(file, &source)) {
         Some(problems) => problems,
         None => return Vec::new(),
     };
@@ -107,12 +232,17 @@ pub fn analyze(uri: &str, text: &Arc<String>) -> Vec<AxolLspDiagnostic> {
     problems
         .into_iter()
         .map(|problem| {
+            let issue = AxolIssue::of(&problem.message);
+
             let message = match problem.detail {
                 Some(detail) => format!("{}\n{detail}", problem.message),
                 None => problem.message,
             };
 
-            error(text, message, problem.position.as_ref())
+            AxolLspDiagnostic {
+                issue,
+                ..error(text, message, problem.position.as_ref())
+            }
         })
         .collect()
 }
@@ -122,6 +252,7 @@ fn error(text: &str, message: String, position: Option<&FirePosition>) -> AxolLs
         range: range_of(text, position),
         severity: AxolSeverity::Error,
         message,
+        issue: AxolIssue::Other,
     }
 }
 
@@ -329,16 +460,23 @@ pub struct AxolHome {
     /// `None` for a file on its own, which only imports the std.
     pub package: Option<AxolPackage>,
     pub packages: AxolPackages,
+
+    /// Why there is no `package`, if its `axol.toml` is invalid.
+    pub problem: Option<String>,
 }
 
 /// The home of the file `uri`: unlike `analyze`, also of a downloaded one.
 /// `None` if it is not Fire code.
 pub fn find_home(uri: &str) -> Option<AxolHome> {
+    let mut problem = None;
+
     let (path, package) = match find_place(uri) {
         Place::NotFire => return None,
 
         // Its diagnostics say what is wrong. What the file has is still there.
-        Place::BadProject(_) => {
+        Place::BadProject(found) => {
+            problem = Some(found);
+
             let path = file_path(uri).map_or_else(|| PathBuf::from(uri), |path| canonical(&path));
 
             (path, None)
@@ -365,6 +503,7 @@ pub fn find_home(uri: &str) -> Option<AxolHome> {
                 packages: main.map(AxolPackages::installed_in).unwrap_or_default(),
                 package: package.unwrap_or_default(),
                 path,
+                problem,
             });
         }
     };
@@ -373,6 +512,7 @@ pub fn find_home(uri: &str) -> Option<AxolHome> {
         packages: package.as_ref().map(AxolPackages::new).unwrap_or_default(),
         package,
         path,
+        problem,
     })
 }
 
@@ -459,7 +599,7 @@ fn is_checked_with_project(opened: &Path, path: &Path, package: &AxolPackage) ->
             .any(|folder| folders.contains(&&folder))
 }
 
-fn is_downloaded(path: &Path) -> bool {
+pub fn is_downloaded(path: &Path) -> bool {
     path.components().any(|part| part.as_os_str() == AXOL_DIR)
 }
 
@@ -470,7 +610,7 @@ pub fn canonical(path: &Path) -> PathBuf {
 
 /// `path` with its folder canonical, but not its own name. The folder may not
 /// exist either: then, the closest one that does.
-fn canonical_folder(path: &Path) -> PathBuf {
+pub fn canonical_folder(path: &Path) -> PathBuf {
     match (path.parent(), path.file_name()) {
         (Some(folder), Some(name)) => canonical(folder).join(name),
         _ => path.to_path_buf(),

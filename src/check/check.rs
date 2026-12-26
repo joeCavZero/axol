@@ -3,28 +3,49 @@
 //! constants. Then the imports written with a literal path are resolved, as
 //! `import` would do.
 //!
+//! Warnings come after the errors: members that a module does not have, and
+//! imports and local names that nothing uses. They are the ones of the editor.
+//!
 //! What only exists while the program runs is not seen: types, argument
-//! counts, members of modules and imports with a computed path.
+//! counts and imports with a computed path.
 
 use std::fs;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use fire::lexer::{FirePositionedToken, FireToken, lex_source};
 use fire::prelude::*;
 
-use crate::debug::error::{format_fire_errors_with_env, format_message};
+use crate::debug::error::{
+    FireErrorSources, format_fire_errors_with_env, format_message, format_warning_at,
+};
 use crate::execute::{
     AxolEnvironment, AxolRunOptions, AxolTarget, declares_main, missing_entry, prepare,
     single_file_entry,
 };
-use crate::project::{AxolFileSearch, AxolPackage, AxolProject, MODULE_FILE};
+use crate::lsp::analyze::parses;
+use crate::lsp::resolve::AxolWorkspace;
+use crate::lsp::warnings::AxolWarnings;
+use crate::project::{AxolFileSearch, AxolPackage, AxolPackages, AxolProject, MODULE_FILE};
 use crate::standard::import::{AxolImporter, AxolImports, find_import, load_file};
 use crate::standard::utils::fail;
 
-/// Checks a project or a single file and returns how many files it checked.
-/// The errors of all of them come back together, already formatted.
-pub fn check(target: &AxolTarget) -> Result<usize, String> {
+/// What `check` found. The texts are already formatted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AxolCheck {
+    /// How many files were checked.
+    pub files: usize,
+
+    /// The errors of all the files together, if there is any.
+    pub errors: Option<String>,
+
+    /// Nothing that stops the program from running.
+    pub warnings: Vec<String>,
+}
+
+/// Checks a project or a single file. The error is one that stops everything.
+pub fn check(target: &AxolTarget) -> Result<AxolCheck, String> {
     let mut errors = Vec::new();
 
     let (entry, files, package) = match target {
@@ -50,26 +71,74 @@ pub fn check(target: &AxolTarget) -> Result<usize, String> {
         Err(e) => return Err(e),
     };
 
+    let mut sound = Vec::new();
+
     for file in &files {
         let importer = AxolImporter {
             file: file.clone(),
             package: package.clone(),
         };
 
+        let before = errors.len();
+
         let is_entry = entry.as_ref() == Some(file);
 
         check_file(&mut fire, &imports, importer, is_entry, &mut errors);
+
+        if errors.len() == before || is_sound(file) {
+            sound.push(file.clone());
+        }
     }
 
-    if errors.is_empty() {
-        Ok(files.len())
-    } else {
-        Err(format_fire_errors_with_env(
-            &errors,
-            &imports.error_sources,
-            &fire,
-        ))
+    let package = package.map(|package| (*package).clone());
+
+    Ok(AxolCheck {
+        files: files.len(),
+        warnings: find_warnings(&sound, package, &imports.error_sources),
+
+        errors: (!errors.is_empty())
+            .then(|| format_fire_errors_with_env(&errors, &imports.error_sources, &fire)),
+    })
+}
+
+/// Whether the file has no syntax errors: the ones it has are others.
+fn is_sound(file: &PathBuf) -> bool {
+    fs::read_to_string(file).is_ok_and(|text| parses(&Arc::new(text)))
+}
+
+/// The warnings of `files`, which are of `package` and have no syntax errors.
+fn find_warnings(
+    files: &[PathBuf],
+    package: Option<AxolPackage>,
+    sources: &FireErrorSources,
+) -> Vec<String> {
+    let Some((first, text)) = files
+        .first()
+        .and_then(|first| Some((first, fs::read_to_string(first).ok()?)))
+    else {
+        return Vec::new();
+    };
+
+    let packages = package.as_ref().map(AxolPackages::new).unwrap_or_default();
+    let workspace = AxolWorkspace::of(first.clone(), Arc::new(text), package, packages);
+    let finder = AxolWarnings::new(&workspace);
+
+    let mut found = Vec::new();
+
+    for file in workspace.project_files_with(files, &[]) {
+        let id = sources.get_or_insert_path(&file.path);
+
+        for warning in finder.of(&file) {
+            let position = FirePosition {
+                id,
+                ..file.index.tokens[warning.tokens.0].position.clone()
+            };
+
+            found.push(format_warning_at(&warning.message, position, sources));
+        }
     }
+
+    found
 }
 
 /// Adds the errors of one file, as it is on disk, to `errors`.

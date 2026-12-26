@@ -57,8 +57,35 @@ when the code runs, so `axol check` does not see them:
 
 - wrong types, such as `1 + "a"`;
 - calls with the wrong number of arguments;
-- members a module does not have, such as `io:prinln`;
+- a field or method that a value does not have, such as `x.nme`;
 - imports with a computed path, such as `import("/" .. name)`.
+
+### Warnings
+
+After the errors, it shows what is probably a mistake but does not keep the code
+from running. Warnings do not change the exit code.
+
+```text
+warning: 'io' has no 'prinln'; did you mean 'println'?
+ --> src/main.fire:4:8
+  |
+4 |     io:prinln(1);
+  |        ^
+```
+
+- **A member that a module does not have**, for a module of the std, a file of the
+  project, a library or a `mod`. If it is there but starts with `_`, the warning is
+  `'_x' is private to its file`.
+- **An import that nothing uses.** An import at the top of a module is exported, so
+  it only counts where nothing outside can see it: in the entry file, in `tests/`,
+  in a file on its own, or if its name starts with `_`.
+- **A `var`, `const`, `as` or `func` inside a function that nothing uses.** One that
+  only gets values is not used. Parameters and the variables of a `for each` never
+  count. Start the name with `_` to say that it is on purpose.
+
+There is a warning only when it is certain. For example, there is none for a
+member of a file that has a syntax error, for a module that gets new members with
+`m:name = value`, nor right after `try`.
 
 An import right after `try`, as in `try import("@extra") else nil`, is not
 checked either: the program is ready for it to fail.

@@ -7,14 +7,14 @@
 use fire::lexer::FirePositionedToken;
 use fire::prelude::FirePosition;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct AxolLspPosition {
     pub line: usize,
     pub character: usize,
 }
 
 /// `end` is not included.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct AxolLspRange {
     pub start: AxolLspPosition,
     pub end: AxolLspPosition,

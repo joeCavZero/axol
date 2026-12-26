@@ -349,6 +349,57 @@ fn process_exit_is_an_error() {
 }
 
 #[test]
+fn exactly_one_test() {
+    let root = write_project(
+        "test-exact",
+        &[
+            MAIN,
+            (
+                "tests/a.fire",
+                "func test_x() {}\nfunc test_x_too() { throw(1); }\n",
+            ),
+            // What `axol test tests/a.fire::test_x` would run too.
+            ("tests/tests/a.fire", "func test_x() { throw(1); }\n"),
+            ("tests/a b;$(c).fire", "func test_x() {}\n"),
+            ("tests/broken.fire", "nope"),
+        ],
+    );
+
+    let one = |name: &str| test_ok(&root, &["--exact", name]);
+
+    assert_eq!(
+        one("tests/a.fire::test_x"),
+        "ok    tests/a.fire::test_x\n\n1 passed, 0 failed\n"
+    );
+    assert_eq!(
+        one("tests/a b;$(c).fire::test_x"),
+        "ok    tests/a b;$(c).fire::test_x\n\n1 passed, 0 failed\n"
+    );
+
+    // All those of a file.
+    let output = test_err(&root, &["--exact", "tests/a.fire"]);
+    assert!(output.starts_with("ok    tests/a.fire::test_x\nFAIL  tests/a.fire::test_x_too\n"));
+    assert!(output.ends_with("\n1 passed, 1 failed\n"), "{output}");
+
+    let output = test_err(&root, &["--exact", "tests/broken.fire::test_x"]);
+    assert!(output.starts_with("FAIL  tests/broken.fire\n"), "{output}");
+
+    // It was there, or nobody would have asked for it.
+    for name in [
+        "tests/a.fire::test_",
+        "test_x",
+        "a.fire::test_x",
+        "tests/none.fire",
+        "tests/a.fire::",
+    ] {
+        let output = run_test_in(&root, &["--exact", name]);
+
+        assert_failure(&output);
+        assert_stderr_contains(&output, &format!("there is no test '{name}'"));
+    }
+}
+
+#[test]
 fn without_tests() {
     let root = write_project("test-none", &[MAIN]);
     assert_eq!(test_ok(&root, &[]), "no tests found\n");

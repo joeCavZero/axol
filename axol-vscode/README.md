@@ -2,14 +2,20 @@
 
 For `.fire` files, while you type and before you save:
 
-- the errors of `axol check`;
+- the errors and warnings of `axol check`, and fixes for some of them (`Ctrl+.`);
 - what a name is and its documentation, with the mouse over it;
 - `Go to Definition`, and the Outline of the file;
 - what can be written next: names, reserved words, what a module shows, the fields
   and methods of a value, types, and the paths of `import("`;
-- the parameters of the call you are writing.
+- the parameters of the call you are writing;
+- `Find All References`, and renaming with `F2` in the whole project. If it is not sure
+  about some of the uses, a preview shows them apart;
+- the imports of the project, corrected when you rename a file or folder in the
+  Explorer;
+- `▶ Run` over `func main`, and `▶ Test` over each test.
 
-Nothing of your program runs. What it sees and what it does not is in
+Your program only runs when you press one of these buttons. They save all the files,
+and always use the same terminal: what is still running there is stopped. What it sees and what it does not is in
 `docs/editor.md`, in the Axol repository.
 
 After `x.`, if nothing says what the type of `x` is, the list has the methods of
@@ -26,13 +32,14 @@ one needs.
 
 ## Install
 
-You need Rust, Node.js with npm, and the `fire` and `axol` repositories side by
-side. Start in the folder that holds both.
+You need Rust, Node.js with npm, and the `fire` and `axol` repositories. Here,
+`<fire>` and `<axol>` are the folders where you have them.
 
-1. Build Axol. The program is `axol/target/release/axol` (`axol.exe` on Windows).
+1. Build Axol. The program is `<axol>/target/release/axol` (`axol.exe` on
+   Windows).
 
    ```sh
-   cd axol
+   cd <axol>
    cargo build --release
    ```
 
@@ -40,19 +47,19 @@ side. Start in the folder that holds both.
    Marketplace, and without them this extension does not start.
 
    ```sh
-   cd ../fire/fire-highlighting
+   cd <fire>/fire-highlighting
    npx @vscode/vsce package --allow-missing-repository --skip-license
-   code --install-extension fire-highlighting-0.1.0.vsix
+   code --install-extension fire-highlighting-0.2.0.vsix
    ```
 
 3. Build and install this extension. `npm install` is not optional: what it
    downloads goes inside the package.
 
    ```sh
-   cd ../../axol/axol-vscode
+   cd <axol>/axol-vscode
    npm install
    npx @vscode/vsce package --allow-missing-repository --skip-license
-   code --install-extension axol-vscode-0.1.0.vsix
+   code --install-extension axol-vscode-0.2.0.vsix
    ```
 
 4. If VS Code was open, run `Developer: Reload Window` from the Command Palette.
@@ -74,6 +81,9 @@ side. Start in the folder that holds both.
 | `axol.path`                     | the program to run: a name in the `PATH` (by default, `axol`) or a full path. Changing it restarts the server |
 | `Axol: Restart Language Server` | starts the server again, from the Command Palette               |
 
+In a folder that you do not trust (*Restricted Mode*) there are no buttons to run and
+test, since they run what is in the folder. The rest works.
+
 A project can't set `axol.path`: opening a folder must not choose which program
 runs. In a `.vscode/settings.json` it is ignored.
 
@@ -93,5 +103,6 @@ closed.
 - See the `Axol` channel of the Output panel.
 - Files inside `.axol/` are libraries that were downloaded: they are not checked.
 
-If there are errors but nothing shows up with the mouse over a name, the server
-is an old one: build Axol again and restart it.
+If there are errors but nothing shows up with the mouse over a name, or there is no
+`▶ Run` over the `func main` of the entry file, in a trusted folder, the server is an
+old one: build Axol again and restart it.

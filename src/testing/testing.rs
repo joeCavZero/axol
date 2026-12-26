@@ -17,11 +17,56 @@ use fire::prelude::*;
 
 use crate::debug::error::{format_fire_error_with_env, format_message};
 use crate::execute::{AxolEnvironment, AxolRunOptions, load_and_init, prepare};
-use crate::project::{AxolFileSearch, AxolPackage, AxolProject};
+use crate::project::{AxolFileSearch, AxolPackage, AxolProject, shown_path};
 use crate::standard::import::{AxolImporter, load_file};
 use crate::standard::utils::fail;
 
-const TEST_PREFIX: &str = "test_";
+/// What the name of a test starts with.
+pub const TEST_PREFIX: &str = "test_";
+
+/// Which tests to run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AxolTestFilter {
+    All,
+
+    /// Those with this text in `file::function`.
+    With(String),
+
+    /// Only this `file::function`, or all the tests of this `file`.
+    Exact(String),
+}
+
+impl AxolTestFilter {
+    /// Whether the test `name` of the file `file` is to run.
+    fn wants(&self, file: &str, name: &str) -> bool {
+        match self {
+            Self::All => true,
+            Self::With(text) => format!("{file}::{name}").contains(text),
+            Self::Exact(wanted) => wanted == file || *wanted == format!("{file}::{name}"),
+        }
+    }
+
+    /// Whether `file` is to be loaded even if none of its tests is to run, so that
+    /// its errors show up.
+    fn wants_file(&self, file: &str) -> bool {
+        match self {
+            Self::All => true,
+            Self::With(text) => file.contains(text),
+            Self::Exact(wanted) => wanted == file,
+        }
+    }
+
+    /// Whether a test of `file` may be one to run, before knowing which it has.
+    fn may_be_in(&self, file: &str) -> bool {
+        match self {
+            Self::All | Self::With(_) => true,
+
+            Self::Exact(wanted) => wanted
+                .strip_prefix(file)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with("::")),
+        }
+    }
+}
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct AxolTestSummary {
@@ -60,10 +105,12 @@ struct AxolTest {
     problem: Option<FireError>,
 }
 
-/// Runs the tests of a project, or only those with `filter` in
-/// `file::function`, printing each result. The error is one that stops all
-/// of them, already formatted.
-pub fn run_tests(project: &AxolProject, filter: Option<&str>) -> Result<AxolTestSummary, String> {
+/// Runs the tests of a project that `filter` asks for, printing each result.
+/// The error is one that stops all of them, already formatted.
+pub fn run_tests(
+    project: &AxolProject,
+    filter: &AxolTestFilter,
+) -> Result<AxolTestSummary, String> {
     let package = match AxolPackage::new(project) {
         Ok(package) => package,
         Err(e) => return Err(format_message(&e)),
@@ -76,26 +123,45 @@ pub fn run_tests(project: &AxolProject, filter: Option<&str>) -> Result<AxolTest
     let mut summary = AxolTestSummary::default();
 
     for problem in problems {
-        let path = problem.path.strip_prefix(&package.dir);
-        let name = crate::project::shown_path(path.unwrap_or(&problem.path));
+        let name = shown_name(&package, &problem.path);
+
+        if !filter.may_be_in(&name) {
+            continue;
+        }
 
         summary.add(&name, Err(format_message(&problem.message)));
     }
 
     for file in files {
-        match run_file(&package, file, filter.unwrap_or(""), &mut summary) {
+        if !filter.may_be_in(&shown_name(&package, &file)) {
+            continue;
+        }
+
+        match run_file(&package, file, filter, &mut summary) {
             Ok(()) => {}
             Err(e) => return Err(e),
         }
     }
 
+    // Unlike a part of a name, this one was surely there.
+    if let AxolTestFilter::Exact(wanted) = filter
+        && summary.total() == 0
+    {
+        return Err(format_message(&format!("there is no test '{wanted}'")));
+    }
+
     Ok(summary)
+}
+
+/// The name of a file of `tests/`, as in `file::function`.
+pub fn shown_name(package: &AxolPackage, file: &Path) -> String {
+    shown_path(file.strip_prefix(&package.dir).unwrap_or(file))
 }
 
 fn run_file(
     package: &AxolPackage,
     file: PathBuf,
-    filter: &str,
+    filter: &AxolTestFilter,
     summary: &mut AxolTestSummary,
 ) -> Result<(), String> {
     let AxolEnvironment {
@@ -109,7 +175,7 @@ fn run_file(
 
     let sources = &imports.error_sources;
     let id = sources.get_or_insert_path(&file);
-    let shown = sources.display_path(id);
+    let shown = shown_name(package, &file);
 
     // Without its tests, there is no telling whether the filter wants this
     // file: a file that can't be read or parsed always fails.
@@ -134,11 +200,11 @@ fn run_file(
 
     let selected: Vec<(String, AxolTest)> = tests
         .into_iter()
+        .filter(|test| filter.wants(&shown, &test.name))
         .map(|test| (format!("{shown}::{}", test.name), test))
-        .filter(|(name, _)| name.contains(filter))
         .collect();
 
-    if selected.is_empty() && !shown.contains(filter) {
+    if selected.is_empty() && !filter.wants_file(&shown) {
         return Ok(());
     }
 

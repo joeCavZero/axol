@@ -1,8 +1,8 @@
 {
   "name": "axol-vscode",
   "displayName": "Axol",
-  "description": "Errors, documentation, definitions and completion while you type Fire code.",
-  "version": "0.1.0",
+  "description": "Errors, fixes, documentation, completion and renaming for Fire code, and buttons to run and test it.",
+  "version": "0.2.0",
   "publisher": "fire-lang",
   "license": "MIT",
   "private": true,
@@ -18,11 +18,13 @@
     "fire-lang.fire-highlighting"
   ],
   "activationEvents": [
-    "onLanguage:fire"
+    "onLanguage:fire",
+    "workspaceContains:**/axol.toml"
   ],
   "capabilities": {
     "untrustedWorkspaces": {
-      "supported": true
+      "supported": "limited",
+      "description": "Your code is checked, but the buttons Run and Test do nothing: they run what is in the folder."
     }
   },
   "contributes": {
