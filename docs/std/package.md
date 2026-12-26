@@ -42,8 +42,9 @@ the project too.
 
 In a program made by [`axol build`](../build.md), the first call extracts the files of
 the package to a temporary folder, and the paths start there. The folder is deleted
-when the program ends, with everything the program wrote in it. The code and `tests/`
-are not there.
+when the program ends, with everything the program wrote in it, or
+[a little later](../build.md#the-files-of-the-program). The code and `tests/` are not
+there.
 
 ## Without a project
 

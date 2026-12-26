@@ -15,6 +15,7 @@ use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 
 use fire::prelude::*;
 
+use crate::standard::ffi;
 use crate::standard::utils::*;
 
 const OUTPUT_FIELDS: [&str; 4] = ["code", "success", "stdout", "stderr"];
@@ -116,6 +117,9 @@ fn exit(ctx: &mut FireNativeFunctionCallContext) -> Result<FireBindedCell, FireE
 
     let _ = io::stdout().flush();
     let _ = io::stderr().flush();
+
+    // `exit` runs the destructors of this thread.
+    ffi::forget_libraries();
 
     std::process::exit(code)
 }

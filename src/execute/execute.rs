@@ -126,6 +126,18 @@ pub fn execute_with_env(
     target: &AxolTarget,
     options: &AxolRunOptions,
 ) -> Result<(), String> {
+    let result = execute_target(fire, target, options);
+
+    ffi::forget_libraries();
+
+    result
+}
+
+fn execute_target(
+    fire: FireEnv,
+    target: &AxolTarget,
+    options: &AxolRunOptions,
+) -> Result<(), String> {
     let (entry_path, package) = match target {
         AxolTarget::Project(project) => match project_entry(project) {
             Ok((entry_path, package)) => (entry_path, Some(package)),
@@ -182,9 +194,9 @@ fn execute_bundle(fire: FireEnv, file: &Path, options: &AxolRunOptions) -> Resul
 
     let result = run_bundle(fire, &bundle, options);
 
-    // The program is gone, but not what it left open: on Windows, a file in
-    // use can't be deleted.
-    ffi::close_libraries();
+    // The program is gone, but not the files it left open: on Windows, one in
+    // use can't be deleted. A library it did not close is one too, but it can't
+    // be unloaded (see `ffi::forget_libraries`): the folder stays there.
     standard_fs::close_files();
     bundle.remove_extracted();
 

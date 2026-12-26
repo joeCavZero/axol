@@ -86,8 +86,10 @@ never calls it extracts nothing.
 **What the program writes there is gone when it ends.** Saved games, settings and
 anything else to keep must go to another folder.
 
-`process:exit`, Ctrl+C and a crash leave the temporary folder there. The next program
-that extracts its files deletes it.
+The temporary folder is deleted when the program ends, with an error or not.
+`process:exit`, Ctrl+C and a crash leave it there, and so does, on Windows, a native
+library that the program did not [close](std/ffi.md#libraries). The next `.axol` that
+extracts its files deletes it.
 
 ## Other systems
 

@@ -786,10 +786,11 @@ pub fn setup(fire: &mut FireEnv) -> Result<FireUnit, FireError> {
     Ok(module)
 }
 
-/// Unloads the libraries a program left open. They are not in its `FireEnv`:
-/// dropping it does not close them.
-pub fn close_libraries() {
-    LIBRARIES.with(AxolHandles::close_all);
+/// Leaves the libraries a program did not close to the system, which unloads
+/// them with the process. One may still have a thread running, and unloading it
+/// here, or in the destructor of `LIBRARIES`, would take the code from under it.
+pub fn forget_libraries() {
+    LIBRARIES.with(AxolHandles::forget_all);
 }
 
 /// `ffi:open(path)`: a `ffi:Library`.

@@ -935,7 +935,7 @@ fn abandoned_folders_are_deleted() {
     assert!(!world.extracted().contains(&in_use[0]));
 }
 
-/// What `ffi` opened has to be closed before the folder is deleted.
+/// The folder goes even if `ffi` still has one of its files open.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_native_library_can_be_opened() {
@@ -971,6 +971,228 @@ fn a_native_library_can_be_opened() {
     world.hide_source();
 
     assert_eq!(world.ok(RUN, "away"), "4\n");
+    assert_eq!(world.extracted(), Vec::<String>::new());
+}
+
+/// A library with a thread that never ends. The thread does not use the std:
+/// what it keeps for each thread would not let the library be unloaded.
+#[cfg(target_os = "linux")]
+const BUSY_LIBRARY: &str = r#"
+use std::ffi::c_void;
+use std::ptr::null;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static TURNS: AtomicU64 = AtomicU64::new(0);
+
+unsafe extern "C" {
+    fn pthread_create(
+        thread: *mut usize,
+        attributes: *const c_void,
+        start: extern "C" fn(*mut c_void) -> *mut c_void,
+        argument: *const c_void,
+    ) -> i32;
+}
+
+extern "C" fn work(_: *mut c_void) -> *mut c_void {
+    loop {
+        TURNS.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// Returns once the thread is running.
+#[unsafe(no_mangle)]
+pub extern "C" fn start() -> i32 {
+    let mut thread = 0;
+    let problem = unsafe { pthread_create(&mut thread, null(), work, null()) };
+
+    while problem == 0 && TURNS.load(Ordering::Relaxed) == 0 {
+        std::thread::yield_now();
+    }
+
+    problem
+}
+"#;
+
+/// Makes `app/native/libbusy.so`.
+#[cfg(target_os = "linux")]
+fn compile_busy_library(world: &World) {
+    world.write("busy.rs", BUSY_LIBRARY);
+    fs::create_dir(world.path("app/native")).unwrap();
+
+    let compiled = world
+        .command(
+            "rustc",
+            &[
+                "--edition=2024",
+                "--crate-type=cdylib",
+                "-Copt-level=1",
+                "-o",
+                "app/native/libbusy.so",
+                "busy.rs",
+            ],
+            ".",
+        )
+        .output()
+        .expect("failed to run rustc");
+    assert!(compiled.status.success(), "{}", stderr(&compiled));
+}
+
+/// The system ends the threads of a library with the process. Unloading it
+/// before that would take the code from under them, and crash.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_library_with_a_running_thread_does_not_crash_the_end() {
+    let world = World::new(
+        "bundle-ffi-thread",
+        &[
+            ("app/axol.toml", &manifest("app", "")),
+            (
+                "app/src/main.fire",
+                "import(\"io\") as io;
+import(\"os\") as os;
+import(\"ffi\") as ffi;
+import(\"process\") as process;
+import(\"package\") as package;
+const lib = ffi:open(package:path(\"native/libbusy.so\"));
+func main() {
+    io:println(lib.bind(\"start\", [], \"i32\")());
+    const what = os:args()[0];
+    if what == \"error\" { [1][5]; }
+    if what == \"exit\" { process:exit(7); }
+}
+",
+            ),
+        ],
+    );
+
+    compile_busy_library(&world);
+
+    world.build();
+
+    // A crash depends on when the thread runs: once could be luck.
+    for _ in 0..5 {
+        for (command, cwd) in [(&["run", "app.axol"], "away"), (&["run", "--"], "app")] {
+            let run = |what: &str| world.axol(&[command[0], command[1], what], cwd);
+
+            // It leaves the folder, which the next one deletes.
+            let output = run("exit");
+            assert_eq!(output.status.code(), Some(7), "{cwd}: {output:?}");
+
+            let output = run("nothing");
+            assert_eq!(output.status.code(), Some(0), "{cwd}: {output:?}");
+            assert_eq!(stdout(&output), "0\n");
+            assert_eq!(stderr(&output), "");
+            assert_eq!(world.extracted(), Vec::<String>::new());
+
+            let output = run("error");
+            assert_eq!(output.status.code(), Some(1), "{cwd}: {output:?}");
+            assert_eq!(stdout(&output), "0\n");
+            assert!(
+                stderr(&output).contains("error: index out of bounds"),
+                "{output:?}"
+            );
+            assert_eq!(world.extracted(), Vec::<String>::new());
+        }
+    }
+}
+
+/// The same for `axol test`, with tests that pass and that fail.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_library_with_a_running_thread_does_not_crash_the_tests() {
+    let world = World::new(
+        "bundle-ffi-thread-test",
+        &[
+            ("app/axol.toml", &manifest("app", "")),
+            ("app/src/main.fire", "func main() {}\n"),
+            (
+                "app/tests/a.fire",
+                "import(\"ffi\") as ffi;
+import(\"package\") as package;
+func start(name) {
+    ffi:open(package:path(\"native/\" .. name)).bind(\"start\", [], \"i32\")();
+}
+func test_good() {
+    start(\"libbusy.so\");
+    start(\"1.so\");
+    start(\"2.so\");
+    start(\"3.so\");
+}
+func test_bad() {
+    start(\"libbusy.so\");
+    [1][5];
+}
+",
+            ),
+        ],
+    );
+
+    compile_busy_library(&world);
+
+    // Unloading several takes longer, so a crash has more time to happen.
+    for name in ["1.so", "2.so", "3.so"] {
+        fs::copy(
+            world.path("app/native/libbusy.so"),
+            world.path("app/native").join(name),
+        )
+        .unwrap();
+    }
+
+    for _ in 0..10 {
+        let output = world.axol(&["test", "test_good"], "app");
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        assert!(stdout(&output).contains("1 passed, 0 failed"), "{output:?}");
+
+        let output = world.axol(&["test"], "app");
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(stdout(&output).contains("1 passed, 1 failed"), "{output:?}");
+    }
+}
+
+/// Windows does not delete a DLL in use, and unloading it could crash: the
+/// folder waits for the next run that extracts something.
+#[cfg(windows)]
+#[test]
+fn an_open_dll_leaves_the_folder_for_the_next_run() {
+    let world = World::new(
+        "bundle-ffi-dll",
+        &[
+            ("app/axol.toml", &manifest("app", "")),
+            (
+                "app/src/main.fire",
+                "import(\"os\") as os;
+import(\"ffi\") as ffi;
+import(\"package\") as package;
+const lib = ffi:open(package:path(\"native/own.dll\"));
+func main() {
+    if os:args()[0] == \"close\" { lib.close(); }
+}
+",
+            ),
+        ],
+    );
+
+    let system = std::env::var("SystemRoot").expect("no SystemRoot");
+
+    fs::create_dir(world.path("app/native")).unwrap();
+    fs::copy(
+        Path::new(&system).join("System32").join("version.dll"),
+        world.path("app/native/own.dll"),
+    )
+    .unwrap();
+    world.build();
+
+    assert_eq!(world.ok(&["run", "app.axol", "leave"], "away"), "");
+    let first = world.extracted();
+    assert_eq!(first.len(), 1);
+
+    // Deletes the one of the first, and leaves its own.
+    assert_eq!(world.ok(&["run", "app.axol", "leave"], "away"), "");
+    let second = world.extracted();
+    assert_eq!(second.len(), 1);
+    assert_ne!(first, second);
+
+    assert_eq!(world.ok(&["run", "app.axol", "close"], "away"), "");
     assert_eq!(world.extracted(), Vec::<String>::new());
 }
 

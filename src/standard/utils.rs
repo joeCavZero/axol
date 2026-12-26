@@ -1084,6 +1084,13 @@ impl<T> AxolHandles<T> {
         drop(self.entries.take());
     }
 
+    /// Empties the registry without closing what is open.
+    pub fn forget_all(&self) {
+        for value in self.entries.take().into_values().flatten() {
+            std::mem::forget(value);
+        }
+    }
+
     pub fn is_open(&self, id: u64) -> bool {
         matches!(self.entries.borrow().get(&id), Some(Some(_)))
     }
@@ -1104,6 +1111,22 @@ mod tests {
 
         let err = handles.with(id, "m:T.f", |v| Ok(*v)).unwrap_err();
         assert!(format!("{err:?}").contains("m:T.f() called on a closed thing"));
+    }
+
+    #[test]
+    fn handles_forget_or_close_all() {
+        let value = std::rc::Rc::new(());
+        let handles = AxolHandles::new("thing");
+
+        let id = handles.insert(value.clone());
+        handles.close_all();
+        assert!(!handles.is_open(id));
+        assert_eq!(std::rc::Rc::strong_count(&value), 1);
+
+        let id = handles.insert(value.clone());
+        handles.forget_all();
+        assert!(!handles.is_open(id));
+        assert_eq!(std::rc::Rc::strong_count(&value), 2);
     }
 
     #[test]

@@ -9,8 +9,9 @@
 //!     1/          the files of a library
 //! ```
 //!
-//! It is deleted when the program ends. `process:exit`, Ctrl+C or a crash
-//! leave it there, without the lock: the next extraction deletes it.
+//! It is deleted when the program ends. `process:exit`, Ctrl+C, a crash or, on
+//! Windows, a DLL that the program did not close leave it there, without the
+//! lock: the next extraction deletes it.
 
 use std::collections::HashMap;
 use std::fs::{self, DirBuilder, File, OpenOptions};

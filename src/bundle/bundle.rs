@@ -247,8 +247,8 @@ impl AxolBundle {
         )
     }
 
-    /// Deletes what `folder` extracted. Nothing may be using it: a library
-    /// opened by `ffi` can't be deleted on Windows.
+    /// Deletes what `folder` extracted. On Windows, a file in use stays, such as
+    /// a library opened by `ffi`, and so does the folder.
     pub fn remove_extracted(&self) {
         // Its `Drop` does it.
         drop(self.extraction.take());

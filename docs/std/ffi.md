@@ -69,6 +69,10 @@ type, or an integer out of range, is an error. Calling it after `close()`
 is an error: `ffi: library 'libm.so.6' is closed (calling 'sqrt')`. So is any
 method of the closed library but `close()`, even `path()`.
 
+A library that is still open when the program ends is not unloaded before the process
+ends, so a thread that it started, such as one that plays audio, is not a problem.
+`close()` unloads it at once: stop its threads first.
+
 ```fire
 const libm = ffi:open("libm.so.6");
 const pow = libm.bind("pow", ["f64", "f64"], "f64");
