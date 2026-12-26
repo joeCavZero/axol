@@ -231,7 +231,8 @@ fn expected_fire_type(ctype: CType) -> &'static str {
 
 /// The bits of `value` as `ctype`: an integer is sign- or zero-extended to
 /// all of them, and an `f32` is in the low half. A `cstr` string is copied
-/// into a `CString` kept in `keep`, so it lives until the call returns.
+/// into a `CString` kept in `keep`, which must live until the result of the
+/// call is converted: a `cstr` result may point inside of it.
 fn to_bits(ctype: CType, value: &FfiValue, keep: &mut Vec<CString>) -> Result<u64, String> {
     let wrong = || {
         format!(
@@ -479,10 +480,8 @@ impl Signature {
 
         // SAFETY: the caller guarantees that the function has this signature,
         // and every argument was written. The strings in `keep` outlive the
-        // call.
+        // call and the conversion of its result.
         unsafe { self.call.run(address, &frame) };
-
-        drop(keep);
 
         let mut reference = self.call.extra(&frame);
 
@@ -507,8 +506,9 @@ impl Signature {
         let from = self.call.result(&frame);
 
         // SAFETY: the call left its result there: the struct, or the 8 bytes
-        // of a register.
-        unsafe {
+        // of a register. A `cstr` may point inside an argument, and both `keep`
+        // and `frame` are still alive.
+        let result = unsafe {
             match &self.result {
                 ValueType::Struct(layout) => structs::read_object(ctx, layout, from),
 
@@ -519,7 +519,12 @@ impl Signature {
                     Err(problem) => Err(fail(format!("{symbol}() {problem}"))),
                 },
             }
-        }
+        };
+
+        // Only now: see `to_bits`.
+        drop(keep);
+
+        result
     }
 }
 

@@ -133,6 +133,32 @@ fn strings_cross_the_boundary() {
     assert_eq!(stdout(&output), "6 0\nfire nil\n2 hi nil\n");
 }
 
+/// The result is inside the copy of an argument, which has to live until the
+/// result is copied too. Many times, since freed memory may still look right.
+#[test]
+fn a_string_result_inside_an_argument() {
+    let out = ffi_ok(
+        "ffi_string_inside",
+        r#"
+        const strstr = libc.bind("strstr", ["cstr", "cstr"], "cstr");
+        const strchr = libc.bind("strchr", ["cstr", "i32"], "cstr");
+        const text = "one two three four five";
+        var right = 0;
+
+        for (var i = 0; i < 1000; i++) {
+            if strstr(text, "three") == "three four five" { right++; }
+            if strstr(text, "six") == nil { right++; }
+            if strchr(text, 116) == "two three four five" { right++; }
+            if strchr(text, 122) == nil { right++; }
+        }
+
+        io:println(right, strstr(text, "three"), strchr(text, 116));
+        "#,
+    );
+
+    assert_eq!(out, "4000 three four five two three four five\n");
+}
+
 #[test]
 fn memory_with_alloc() {
     let out = ffi_ok(

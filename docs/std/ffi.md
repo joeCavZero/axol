@@ -43,7 +43,7 @@ list of valid names.
 | `"f32"`                                | `f32`                                            |
 | `"f64"`                                | `f64`                                            |
 | `"ptr"`                                | `uint`, an address; `ffi:null` (`0u`) is NULL    |
-| `"cstr"`                               | argument: a `string` (copied into a NUL-terminated buffer that lives only during the call; a NUL inside is an error) or `nil` for NULL. Result: the string copied up to its NUL, or `nil` for NULL; the C memory is not freed |
+| `"cstr"`                               | argument: a `string` (copied into a NUL-terminated buffer that lives only during the call; a NUL inside is an error) or `nil` for NULL. Result: the string copied up to its NUL, or `nil` for NULL; the C memory is not freed. It may point inside a `"cstr"` argument, as the one of `strstr` does: it is copied before the argument is freed. A `"ptr"` result may not: [see below](#pointers-into-an-argument) |
 
 There are no other aliases. C's `int` is `"i32"` on every supported target,
 `long` is `"c_long"`, `size_t` is `"usize"`, `char *` is `"cstr"` (or
@@ -100,6 +100,31 @@ object and `write` takes one; if a field is wrong, nothing is written.
 
 Memory from `alloc` is never freed for you; memory a C function returns is
 the C library's to free (call its own free function through `bind`).
+
+### Pointers into an argument
+
+Some functions return a pointer to a part of what they got. As a `"cstr"` that
+works, since the result is copied before the arguments are freed:
+
+```fire
+const strstr = libc.bind("strstr", ["cstr", "cstr"], "cstr");
+
+strstr("one two three", "two");   // "two three"
+```
+
+As a `"ptr"`, or as a pointer that C leaves in a field of a struct, it does not:
+the argument is already freed when the call returns, and Axol cannot tell. Make
+the string with `cstring`, pass it as a `"ptr"` and free it when nothing points to
+it any more:
+
+```fire
+const find = libc.bind("strstr", ["ptr", "cstr"], "ptr");
+
+const text = ffi:cstring("one two three");
+const found = find(text, "two");
+io:println(ffi:read_cstring(found));   // two three
+ffi:free(text);
+```
 
 ## Structs
 
@@ -178,6 +203,9 @@ still is the one of `camera`. `nil` passes NULL.
   before the call.
 - **C must not keep the pointer**: the memory is gone when the call returns. For
   a pointer that lasts, use `alloc` and `write`, and pass it as `"ptr"`.
+- A pointer that C leaves in a field, or returns as a `"ptr"`, must not point inside
+  a `"cstr"` argument or the copy of an object:
+  [both are freed](#pointers-into-an-argument) when the call returns.
 - The same object given twice to a call is copied twice, and the last one is the
   one that stays.
 - `by_ref()` is only for the parameters of `bind`. A result that is a pointer to a
